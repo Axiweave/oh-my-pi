@@ -1865,6 +1865,59 @@ describe("OpenAI responses history payload", () => {
 			{ role: "user", content: [{ type: "input_text", text: "follow-up" }] },
 		]);
 	});
+	it("replays Codex call and message statuses, which GPT-6.2 binds later reasoning to", async () => {
+		// A side request or a reconnect replays the history the chained main turns left on the server;
+		// a call replayed without its status reads as an edited prefix (`prefix_mismatch`).
+		const model = createCodexModel("gpt-6.2-sol");
+		const status = "completed";
+		const items = [
+			{ type: "reasoning", id: "rs_1", summary: [], encrypted_content: "enc_1" },
+			{
+				type: "message",
+				role: "assistant",
+				id: "msg_1",
+				phase: "commentary",
+				status,
+				content: [{ type: "output_text", text: "Reading the file.", annotations: [] }],
+			},
+			{ type: "function_call", id: "fc_1", call_id: "call_1", name: "read", arguments: '{"path":"a"}', status },
+			{
+				type: "custom_tool_call",
+				id: "ctc_2",
+				call_id: "call_2",
+				name: "apply_patch",
+				input: "*** Begin Patch\n*** End Patch\n",
+				status,
+			},
+		];
+		const toolResult = (toolCallId: string, toolName: string) => ({
+			role: "toolResult" as const,
+			toolCallId,
+			toolName,
+			content: [{ type: "text" as const, text: "done" }],
+			isError: false,
+			timestamp: Date.now(),
+		});
+		const context: Context = {
+			messages: [
+				{ role: "user", content: "start", timestamp: Date.now() },
+				makeAssistantMessage(items, true, "openai-codex", model.id),
+				toolResult("call_1", "read"),
+				toolResult("call_2", "edit"),
+				{ role: "user", content: "side question", timestamp: Date.now() },
+			],
+		};
+		const body = await buildTransformedCodexRequestBody(model, context, undefined);
+		const statuses = (body.input as Array<Record<string, unknown>>).flatMap(item =>
+			item.status ? [[item.type, item.status]] : [],
+		);
+		expect(statuses).toEqual([
+			["message", status],
+			["function_call", status],
+			["custom_tool_call", status],
+		]);
+	});
+
 	it("rebuilds failed tool calls before replaying tool results for openai-responses", async () => {
 		const callId = "call_failed_openai_1";
 		const context: Context = {

@@ -1883,6 +1883,50 @@ describe("Responses Lite remote compaction", () => {
 		},
 	);
 
+	test("V2 compaction replays native Codex calls with a normal turn's statuses", async () => {
+		const model = makeCodexLiteModel({ useResponsesLite: false });
+		const systemPrompt = ["base instructions"];
+		const sessionId = "codex-status-session";
+		const messages: Array<UserMessage | AssistantMessage | ToolResultMessage> = [
+			{ role: "user", content: "first user request", timestamp: 1 },
+			{ ...codexAssistant([{ callId: "call_status" }], true), api: model.api, model: model.id },
+			toolResultFor("call_status"),
+			{ role: "user", content: "second user request", timestamp: 2 },
+		];
+		const normalBody = await buildTransformedCodexRequestBody(
+			model,
+			{ systemPrompt, messages },
+			{ sessionId, forceReasoningOff: true },
+		);
+		const preparation: CompactionPreparation = {
+			firstKeptEntryId: "kept-1",
+			messagesToSummarize: messages.slice(0, 3),
+			turnPrefixMessages: [],
+			recentMessages: messages.slice(3),
+			isSplitTurn: false,
+			tokensBefore: 100_000,
+			fileOps: createFileOps(),
+			settings: { ...DEFAULT_COMPACTION_SETTINGS, remoteStreamingV2Enabled: true },
+		};
+		let captured: CapturedLiteExchange | undefined;
+		const fetchMock: FetchImpl = async (_input, init) => {
+			captured = captureStreamLite(init);
+			return sseResponse(compactionV2Events("enc-status"));
+		};
+
+		await compact(preparation, model, CODEX_RESIDENCY_TOKEN, undefined, undefined, {
+			fetch: fetchMock,
+			remoteSystemPrompt: systemPrompt,
+			sessionId,
+			thinkingLevel: ThinkingLevel.Off,
+		});
+
+		expect(captured?.body.input).toContainEqual(
+			expect.objectContaining({ type: "function_call", status: "completed" }),
+		);
+		expect(JSON.stringify(captured?.body.input?.slice(0, -1))).toBe(JSON.stringify(normalBody.input));
+	});
+
 	test("V2 compaction isolates its Lite WebSocket from the full Responses session", async () => {
 		const providerSessionState = new Map<string, ProviderSessionState>();
 		const webSocket = installCodexCompactionWebSocket({
