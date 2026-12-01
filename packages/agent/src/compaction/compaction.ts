@@ -1935,7 +1935,7 @@ export async function compact(
 					nativeInput.push(item);
 				}
 				// Calls keep their status, as in a normal Codex turn, so the prefix stays byte-stable.
-				remoteHistory = stripOpenAIResponsesOutputOnlyStatusesForReplay(nativeInput, true);
+				remoteHistory = stripOpenAIResponsesOutputOnlyStatusesForReplay(nativeInput, { keepItemStatus: true });
 				codexBody.input = remoteHistory;
 				for (const message of userMessages) {
 					const userBody = await buildTransformedCodexRequestBody(

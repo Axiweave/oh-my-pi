@@ -8,6 +8,10 @@
 - `getApiKey(model, context)` in `AgentLoopConfig` and `AgentOptions` now gets `{ withinTurn }`. The loop sets `withinTurn: true` when the last message of the request is a tool result, so account routing can keep the turn's account.
 - Added `Agent.startNewTurn()`. The next request then gets `withinTurn: false`, so a retry after an error selects its account again under `stays: turn`.
 
+### Fixed
+
+- Codex V2 remote compaction now replays message and tool-call statuses like a normal turn, so GPT-6.2 keeps earlier reasoning and the request keeps the turn's prompt cache ([#20995](https://github.com/can1357/oh-my-pi/issues/20995), [#21228](https://github.com/can1357/oh-my-pi/pull/21228) by [@alphastorm](https://github.com/alphastorm))
+
 ## [18.15.0] - 2026-11-01
 
 ### Fixed
