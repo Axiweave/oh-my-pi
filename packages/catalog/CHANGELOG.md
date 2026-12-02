@@ -7,7 +7,7 @@
 - Added Claude Fable 5.2 and Claude Mythos 5.2 ($8/$40 per MTok, $0.20 cache reads, 1M context)
 - Added GPT-6.2 Astra and Sol. `openai/gpt-6.2-astra` ($8/$40, $0.40 cached) and `openai/gpt-6.2-sol` ($2/$10, $0.10 cached) are now bundled with a 1.05M window, a higher price tier above 272K input, and Ultrafast at 3x through 2027-02-28. On Codex, `gpt-6.2-astra` and `gpt-6.2-sol` show API-equivalent costs, bill Fast at 2x and Ultrafast at 6x, offer a 922K window with extended context on, and use only Plus-or-higher accounts.
 - Added GPT-6.3 Astra to the bundled `openai`, `opencode-zen`, `openrouter`, and `vercel-ai-gateway` models with its long-context pricing above 272K input, plus Codex pricing, 922K max input, and paid-plan gating once Codex discovery lists it
-- Added the OpenAI healthcare configurations `gpt-6-astra-healthcare`, `gpt-6.1-sol-healthcare`, `gpt-6.2-astra-healthcare`, and `gpt-6.2-sol-healthcare` to the bundled `openai` models. Web search from them runs on the healthcare model itself, so it searches the dedicated clinical index instead of the general web via `gpt-6-luna`
+- Added the OpenAI healthcare configurations `gpt-6-astra-healthcare`, `gpt-6.1-sol-healthcare`, `gpt-6.2-astra-healthcare`, and `gpt-6.2-sol-healthcare` to the bundled `openai` models, priced at OpenAI's long-context rates (2x input and cache, 1.5x output) above 272K input tokens. Web search from them runs on the healthcare model itself, so it searches the dedicated clinical index instead of the general web via `gpt-6-luna`
 
 ### Fixed
 

@@ -315,6 +315,39 @@ describe("generated model policies", () => {
 		expect(models[2]?.cost.longContext).toBeUndefined();
 	});
 
+	it("prices healthcare configurations above 272K from their own card", () => {
+		const [sol, astra] = [
+			createSpec({
+				id: "gpt-6.2-sol-healthcare",
+				api: "openai-responses",
+				provider: "openai",
+				cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+			}),
+			createSpec({
+				id: "gpt-6-astra-healthcare",
+				api: "openai-responses",
+				provider: "openai",
+				cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 0 },
+			}),
+		].map(model => buildGenerated(model));
+
+		expect(sol?.cost.longContext).toEqual({
+			inputThreshold: 272_000,
+			input: 4,
+			output: 15,
+			cacheRead: 0.2,
+			cacheWrite: 5,
+		});
+		// The exact healthcare id replaces the `gpt-6-astra*` tier, so no cache-write rate the card lacks.
+		expect(astra?.cost.longContext).toEqual({
+			inputThreshold: 272_000,
+			input: 20,
+			output: 75,
+			cacheRead: 2,
+			cacheWrite: 0,
+		});
+	});
+
 	it("prices GPT-6 Sol and Luna API requests above 272K without charging Codex subscriptions", () => {
 		for (const [id, shortInput, longInput, longOutput, longRead] of [
 			["gpt-6-sol", 2, 4, 15, 0.4],
