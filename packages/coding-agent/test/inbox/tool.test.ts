@@ -426,7 +426,7 @@ describe("SessionInboxTool field rules and result texts (stub host)", () => {
 
 	it("each reply outcome gives the contract text", async () => {
 		const thread = "t-3f2a9c1b";
-		const peer = "oi-omp-upload-k3x9q1";
+		const peer = "oa-omp-upload-k3x9q1";
 		const expected: Record<SendOutcome["status"], string> = {
 			delivered: `Replied in thread ${thread} to ${peer}.`,
 			queued: `Queued in thread ${thread} for ${peer}.`,

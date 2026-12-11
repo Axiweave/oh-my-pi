@@ -3,7 +3,7 @@
  *
  * Loads the active IDE's MCP server from lockfiles written by IDE integrations
  * into `~/.omp/ide` (omp's own convention — fixed home-relative path, NOT
- * XDG-routed, because external tools like the `omp-ide.el` Emacs
+ * XDG-routed, because external tools like the `omp-ade.el` Emacs
  * package write it and must agree byte-for-byte with what omp reads). The
  * lockfile declares how to reach the IDE's MCP server; omp spawns or connects
  * to it and receives `selection_changed` notifications.

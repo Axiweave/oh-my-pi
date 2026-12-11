@@ -112,7 +112,7 @@ export interface InteractiveModeInitOptions {
 	startupBlocker?: "goal" | "plan" | "master";
 	/**
 	 * A `/spawn` child that starts work: the speckit-auto startup default applies even to a forked conversation.
-	 * A child that publishes `oi-state` without it publishes `idle` at init.
+	 * A child that publishes `oa-state` without it publishes `idle` at init.
 	 */
 	spawnStart?: boolean;
 	/** `--speckit-auto`: the speckit-auto startup default for this launch only, over the config field. */

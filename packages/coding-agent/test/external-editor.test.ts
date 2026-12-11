@@ -173,7 +173,7 @@ describe("openInEditor handoff", () => {
 		});
 		await host.requested;
 		const [command, id, nonce, file] = host.request();
-		expect(command).toBe("omp-ide-session-editor-request");
+		expect(command).toBe("omp-ade-session-editor-request");
 		expect(nonce).toBe("n1");
 		expect(file!.endsWith(".md")).toBe(true);
 		expect(fs.readFileSync(file!, "utf8")).toBe("draft\n");

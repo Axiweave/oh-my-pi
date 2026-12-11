@@ -44,7 +44,7 @@ const sample: InboxEntry = {
 	pid: 4242,
 	endpoint: "/nonexistent/inbox.sock",
 	token: "t".repeat(64),
-	address: "oi-x",
+	address: "oa-x",
 	parent: null,
 	createdAt: 1,
 };
@@ -61,7 +61,7 @@ describe("inbox registry", () => {
 	});
 
 	it("addresses a session by its zmx name, else by omp-<pid>", () => {
-		expect(inboxAddress({ ZMX_SESSION: "oi-a" }, 7)).toBe("oi-a");
+		expect(inboxAddress({ ZMX_SESSION: "oa-a" }, 7)).toBe("oa-a");
 		expect(inboxAddress({ ZMX_SESSION: "" }, 7)).toBe("omp-7");
 		expect(inboxAddress({}, 7)).toBe("omp-7");
 	});

@@ -151,7 +151,7 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 	});
 
 	async function spawnHarness(composer?: Composer) {
-		process.env.ZMX_SESSION = "oi-omp-spawncmd-abc123";
+		process.env.ZMX_SESSION = "oa-omp-spawncmd-abc123";
 		delete process.env.OMP_SPAWN_PARENT;
 		h = await createHarness(composer);
 		vi.spyOn(siblingSpawn, "zmxSessionExecutable").mockResolvedValue("omp");
@@ -542,7 +542,7 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 
 	// The child of a master session is a plain session the user steers, and Emacs must not move the focus to it.
 	for (const master of [false, true]) {
-		it(`a spawn from a parent ${master ? "in" : "not in"} master mode drops --master and ${master ? "adds" : "omits"} oi-origin=master`, async () => {
+		it(`a spawn from a parent ${master ? "in" : "not in"} master mode drops --master and ${master ? "adds" : "omits"} oa-origin=master`, async () => {
 			const { h, create, handler } = await spawnHarness();
 			process.argv = [...argv.slice(0, 2), "--master"];
 			h.mode.masterModeEnabled = master;
@@ -552,8 +552,8 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 			expect(childArgv).not.toContain("--master");
 			expect(labels).toEqual(
 				master
-					? { "oi-parent": "oi-omp-spawncmd-abc123", "oi-origin": "master" }
-					: { "oi-parent": "oi-omp-spawncmd-abc123" },
+					? { "oa-parent": "oa-omp-spawncmd-abc123", "oa-origin": "master" }
+					: { "oa-parent": "oa-omp-spawncmd-abc123" },
 			);
 		});
 	}
@@ -603,10 +603,10 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 			const { name, argv, labels, startFile, publishState } = create.mock.calls[0]![0];
 			expect(argv.slice(-2)).toEqual(["--fork", path.resolve(file)]);
 			expect(startFile).toBeUndefined();
-			expect(labels).toEqual({ "oi-parent": "oi-omp-spawncmd-abc123" });
-			// A Sibling Session publishes its state through oi-parent, not OMP_PUBLISH_STATE.
+			expect(labels).toEqual({ "oa-parent": "oa-omp-spawncmd-abc123" });
+			// A Sibling Session publishes its state through oa-parent, not OMP_PUBLISH_STATE.
 			expect(publishState).toBe(false);
-			expect(name.startsWith("oi-omp-")).toBe(true);
+			expect(name.startsWith("oa-omp-")).toBe(true);
 			expect(announce.mock.calls).toEqual([[name]]);
 			expect(showStatus.mock.calls).toEqual([[`Spawned ${name}`]]);
 			expect(prompt).not.toHaveBeenCalled();

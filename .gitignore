@@ -59,7 +59,7 @@ packages/ai/test/.temp-images/
 compaction-results/
 changes/
 __pycache__/
-# Reference checkouts and comparison notes (see omp-ide.el convention)
+# Reference checkouts and comparison notes (see omp-ade.el convention)
 refs/
 ref-docs/
 

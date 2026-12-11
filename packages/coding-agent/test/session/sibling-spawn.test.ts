@@ -104,13 +104,13 @@ afterEach(() => {
 describe(`sibling-spawn properties (seed ${SEED})`, () => {
 	it("names every sibling <prefix>omp-<basename>-<6 alnum>", () => {
 		const g = gen(prng(SEED));
-		const parents = [undefined, "", "oi-omp-proj-abc123", "no-marker-here", "x omp-y omp-z", "omp-"];
+		const parents = [undefined, "", "oa-omp-proj-abc123", "no-marker-here", "x omp-y omp-z", "omp-"];
 		for (let run = 0; run < RUNS; run++) {
 			const parent = run < parents.length ? parents[run] : g.text(6);
 			const dir = `/${g.text(4)}/${g.text(8)}`;
 			const rand = g.suffix();
 			const at = parent?.indexOf("omp-") ?? -1;
-			const prefix = parent !== undefined && at >= 0 ? parent.slice(0, at) : "oi-";
+			const prefix = parent !== undefined && at >= 0 ? parent.slice(0, at) : "oa-";
 			const name = siblingName(parent, dir, rand);
 			expect(name, `seed ${SEED} run ${run} parent ${JSON.stringify(parent)} dir ${JSON.stringify(dir)}`).toMatch(
 				new RegExp(`^${escapeRegExp(prefix)}omp-[a-z0-9-]+-${rand}$`),
@@ -122,12 +122,12 @@ describe(`sibling-spawn properties (seed ${SEED})`, () => {
 		const g = gen(prng(SEED + 1));
 		for (let run = 0; run < RUNS; run++) {
 			const labels: ZmxLabels = {};
-			for (let i = g.int(5); i >= 0; i--) labels[`oi-k${i}`] = g.text(10);
+			for (let i = g.int(5); i >= 0; i--) labels[`oa-k${i}`] = g.text(10);
 			// zmx prints each label as one more tab-separated field after cmd=.
 			const encoded = encodeLabels(labels);
 			// zmx 0.8.1 rejects any label value outside [A-Za-z0-9-_.].
 			for (const pair of encoded.split(" ").filter(Boolean))
-				expect(pair, `seed ${SEED} run ${run}`).toMatch(/^oi-k\d=[A-Za-z0-9._-]*$/);
+				expect(pair, `seed ${SEED} run ${run}`).toMatch(/^oa-k\d=[A-Za-z0-9._-]*$/);
 			const row = `→ name=s${run}\tpid=1\tcmd=omp --x\t${encoded.replaceAll(" ", "\t")}`;
 			const [entry] = parseZmxList(`${row}\n`);
 			const { name: _name, pid: _pid, cmd: _cmd, ...read } = entry!.fields;
@@ -151,18 +151,18 @@ describe(`sibling-spawn properties (seed ${SEED})`, () => {
 		expect(zmxCmdExecutable("env FOO=1")).toBeUndefined();
 	});
 
-	it("lists only the sessions whose oi-parent is this session", async () => {
+	it("lists only the sessions whose oa-parent is this session", async () => {
 		const g = gen(prng(SEED + 2));
-		const parent = "oi-omp-proj-abc123";
-		const others = [undefined, "oi-omp-proj-abc12", `${parent}x`, `x${parent}`, "", "oi-omp-other-zzzzzz"];
+		const parent = "oa-omp-proj-abc123";
+		const others = [undefined, "oa-omp-proj-abc12", `${parent}x`, `x${parent}`, "", "oa-omp-other-zzzzzz"];
 		for (let run = 0; run < 50; run++) {
 			const rows: string[] = [];
 			const expected: string[] = [];
 			for (let i = 0; i < 1 + g.int(8); i++) {
-				const name = `oi-omp-s${run}-${i}`;
+				const name = `oa-omp-s${run}-${i}`;
 				const owner = g.int(2) === 0 ? parent : g.pick(others);
 				if (owner === parent) expected.push(name);
-				const labels: ZmxLabels = owner === undefined ? {} : { "oi-parent": owner, "oi-state": "idle" };
+				const labels: ZmxLabels = owner === undefined ? {} : { "oa-parent": owner, "oa-state": "idle" };
 				rows.push(`  name=${name}\tclients=0\tcmd=omp\t${encodeLabels(labels).replaceAll(" ", "\t")}`);
 			}
 			vi.spyOn(ptree, "exec").mockResolvedValue({ stdout: rows.join("\n"), stderr: "", exitCode: 0, ok: true });
@@ -228,27 +228,27 @@ describe(`sibling-spawn properties (seed ${SEED})`, () => {
 		}
 	});
 
-	it("rebuilds a spawned worktree only from the full oi-wt-* label set", () => {
+	it("rebuilds a spawned worktree only from the full oa-wt-* label set", () => {
 		const g = gen(prng(SEED + 5));
-		const keys = ["oi-wt-path", "oi-wt-branch", "oi-wt-base", "oi-wt-source"] as const;
+		const keys = ["oa-wt-path", "oa-wt-branch", "oa-wt-base", "oa-wt-source"] as const;
 		for (let run = 0; run < RUNS; run++) {
-			const full: ZmxLabels = { "oi-parent": "p" };
+			const full: ZmxLabels = { "oa-parent": "p" };
 			for (const key of keys) full[key] = g.text(8);
-			const subset: ZmxLabels = { "oi-parent": "p" };
+			const subset: ZmxLabels = { "oa-parent": "p" };
 			const kept = keys.filter(() => g.int(2) === 0);
 			if (kept.length === keys.length) kept.pop();
 			for (const key of kept) subset[key] = full[key]!;
 			expect(worktreeFromLabels(subset), `seed ${SEED} run ${run}`).toBeUndefined();
 			expect(worktreeFromLabels(full), `seed ${SEED} run ${run}`).toMatchObject({
-				path: full["oi-wt-path"],
-				branch: full["oi-wt-branch"],
-				baseCommit: full["oi-wt-base"],
-				sourceCwd: full["oi-wt-source"],
+				path: full["oa-wt-path"],
+				branch: full["oa-wt-branch"],
+				baseCommit: full["oa-wt-base"],
+				sourceCwd: full["oa-wt-source"],
 			});
 		}
 	});
 
-	it("takes oi-work from the first text line after blank and tag-only lines, capped at 80 characters", () => {
+	it("takes oa-work from the first text line after blank and tag-only lines, capped at 80 characters", () => {
 		const g = gen(prng(SEED + 8));
 		const noise = ["", "   ", "\t", "<system-notice>", '<file name="/tmp/a b.md">', "</file>", "  <x>  "];
 		for (let run = 0; run < RUNS; run++) {
@@ -293,7 +293,7 @@ describe(`spawnSession (seed ${SEED + 9})`, () => {
 				const useBranch = failAt === "branch" || failAt === "worktree" || g.int(2) === 0;
 				const text = failAt === "startFile" || g.int(4) > 0 ? g.text(20) : undefined;
 				const publish = g.int(2) === 0;
-				const parent = g.pick([undefined, "oi-omp-a-abc123"]);
+				const parent = g.pick([undefined, "oa-omp-a-abc123"]);
 				let childEnv: Record<string, string | undefined> | undefined;
 				const { signal } = new AbortController();
 				vi.spyOn(os, "tmpdir").mockReturnValue(failAt === "startFile" ? path.join(tmp, "missing") : tmp);
@@ -338,7 +338,7 @@ describe(`spawnSession (seed ${SEED + 9})`, () => {
 						text,
 						argv: ["omp"],
 						env: {},
-						labels: parent ? { "oi-parent": parent } : {},
+						labels: parent ? { "oa-parent": parent } : {},
 						publishState: publish,
 						settings,
 						signal,

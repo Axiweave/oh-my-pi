@@ -2,7 +2,7 @@
  * IDE selection state.
  *
  * Listens for `selection_changed` notifications from the `ide` MCP server
- * (the active IDE's integration — e.g. the `omp-ide.el` Emacs
+ * (the active IDE's integration — e.g. the `omp-ade.el` Emacs
  * package) and stores the latest selection for injection into the next
  * provider request. Line numbers come from the IDE payload directly
  * (1-based), so `lineEnd` needs no derivation.

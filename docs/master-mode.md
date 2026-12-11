@@ -68,7 +68,7 @@ Inside zmx (`ZMX_SESSION` is set), `spawn_session` stays active while the mode i
 
 You talk to the spawned session directly. The master can also steer a child that it spawned: it sends a message with `session_inbox`, which opens a thread, and the child answers in that thread. When the child does not reply in its turn, its last answer arrives in the master session by itself (see [Session inbox](./session-inbox.md)). `spawn.confirm` asks yes/no before each spawn, as it does for `/spawn`. Outside zmx, the tool is not active, and `/spawn` fails with `spawn needs a zmx session`.
 
-A spawned session is a normal session, not a second master. omp does not pass `--master` to it, and this also applies to `/spawn` and `/fork pane|window` from `omp --master`. Every session spawned while master mode is on gets the zmx label `oi-origin=master`. omp-ide attaches it, but does not move the focus to it, so your chat with the master session continues.
+A spawned session is a normal session, not a second master. omp does not pass `--master` to it, and this also applies to `/spawn` and `/fork pane|window` from `omp --master`. Every session spawned while master mode is on gets the zmx label `oa-origin=master`. omp-ade attaches it, but does not move the focus to it, so your chat with the master session continues.
 
 ## Refusal behavior
 

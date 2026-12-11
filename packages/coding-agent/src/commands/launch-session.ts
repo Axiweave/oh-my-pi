@@ -33,7 +33,7 @@ async function launch(
 		const eq = label.indexOf("=");
 		const key = eq < 0 ? label : label.slice(0, eq);
 		// Each label becomes one `k=v` word of `zmx attach --labels`.
-		if (eq < 0 || !/^oi-[A-Za-z0-9_-]+$/.test(key)) throw new Error(`--label needs an oi-* KEY=VALUE: ${label}`);
+		if (eq < 0 || !/^oa-[A-Za-z0-9_-]+$/.test(key)) throw new Error(`--label needs an oa-* KEY=VALUE: ${label}`);
 		labels[key] = label.slice(eq + 1);
 	}
 	if (childArgv.length === 0) throw new Error("no omp command after --");
@@ -58,12 +58,12 @@ export default class LaunchSession extends Command {
 	static flags = {
 		cwd: Flags.string({ description: "Absolute path the Session starts in (a Git checkout with --branch)" }),
 		branch: Flags.string({ description: "Start in a new worktree on this branch (next free -N when taken)" }),
-		label: Flags.string({ description: "Add an oi-* zmx label KEY=VALUE (repeatable)", multiple: true }),
+		label: Flags.string({ description: "Add an oa-* zmx label KEY=VALUE (repeatable)", multiple: true }),
 		json: Flags.boolean({ description: "Print one JSON line" }),
 	};
 
 	static examples = [
-		`# Start a Session on a new branch; the prompt comes on stdin\n  echo "Fix ENG-123" | ${APP_NAME} launch-session --cwd ~/src/app --branch eng-123 --label oi-launch=x1 --json -- ${APP_NAME} --auto-approve`,
+		`# Start a Session on a new branch; the prompt comes on stdin\n  echo "Fix ENG-123" | ${APP_NAME} launch-session --cwd ~/src/app --branch eng-123 --label oa-launch=x1 --json -- ${APP_NAME} --auto-approve`,
 		`# Start a Session with no prompt: empty stdin\n  ${APP_NAME} launch-session --cwd ~/src/app --json -- ${APP_NAME} </dev/null`,
 	];
 

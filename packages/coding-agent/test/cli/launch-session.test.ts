@@ -98,7 +98,7 @@ exit 0
 			const prompt = `x${text(30)}`;
 			const launchId = text(12);
 			const branch = run % 2 === 0 ? undefined : "eng-1";
-			const args = ["--cwd", repo, ...(branch ? ["--branch", branch] : []), "--label", `oi-launch=${launchId}`];
+			const args = ["--cwd", repo, ...(branch ? ["--branch", branch] : []), "--label", `oa-launch=${launchId}`];
 			const { stdout, exitCode } = await launch([...args, "--json", "--", "omp", "--auto-approve"], prompt);
 			expect(exitCode, at).toBe(0);
 			const lines = stdout.split("\n");
@@ -115,8 +115,8 @@ exit 0
 					.split(" ")
 					.map(pair => [pair.split("=")[0], Buffer.from(pair.split("=")[1]!, "base64url").toString()]),
 			);
-			expect(labels["oi-launch"], at).toBe(launchId);
-			expect(labels["oi-parent"], at).toBeUndefined();
+			expect(labels["oa-launch"], at).toBe(launchId);
+			expect(labels["oa-parent"], at).toBeUndefined();
 			expect(fs.readFileSync(path.join(zmxDir, "publish"), "utf8"), at).toBe("1");
 			expect(fs.readFileSync(path.join(zmxDir, "start"), "utf8"), at).toBe(prompt);
 		}
@@ -156,8 +156,8 @@ exit 0
 			() => ["--cwd", path.join(root, "bin"), "--branch", "b", "--json", "--", "omp"],
 			"go",
 		],
-		["a label key without oi-", () => ["--cwd", repo, "--label", "launch=1", "--json", "--", "omp"], "go"],
-		["a label without =", () => ["--cwd", repo, "--label", "oi-launch", "--json", "--", "omp"], "go"],
+		["a label key without oa-", () => ["--cwd", repo, "--label", "launch=1", "--json", "--", "omp"], "go"],
+		["a label without =", () => ["--cwd", repo, "--label", "oa-launch", "--json", "--", "omp"], "go"],
 		["an empty CHILD_ARGV", () => ["--cwd", repo, "--json", "--"], "go"],
 	] as const)("refuses %s with one {error} line, exit 1, and no zmx call", async (_case, args, stdin) => {
 		const { stdout, exitCode, calls } = await launch([...args()], stdin);
