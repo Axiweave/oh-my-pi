@@ -557,6 +557,12 @@ export class ModelControls {
 	 *   switch. Construction omits this to preserve shared runtime roles.
 	 */
 	restoreModelProfile(name: string | undefined, options?: { force?: boolean }): void {
+		// The startup install already put this bundle beneath the CLI role flags; re-applying
+		// it over them would let the profile beat `--model`/`--smol`.
+		if (name && name === this.#host.settings.installedStartupModelProfile) {
+			this.#activeModelProfile = name;
+			return;
+		}
 		const profile = name ? this.#host.settings.getModelProfiles()[name] : undefined;
 		if (profile) {
 			this.#host.settings.applyModelProfileRoles(profile);

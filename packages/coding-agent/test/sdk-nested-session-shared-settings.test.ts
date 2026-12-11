@@ -45,14 +45,18 @@ describe("createAgentSession() with a Settings instance shared by a live parent 
 		return `${model.provider}/${model.id}`;
 	}
 
-	async function newSession(settings: Settings, sessionManager?: SessionManager) {
+	async function newSession(
+		settings: Settings,
+		sessionManager?: SessionManager,
+		model: typeof sonnet45 | null = sonnet45,
+	) {
 		const { session } = await createAgentSession({
 			cwd: registryDir,
 			agentDir: registryDir,
 			modelRegistry,
 			sessionManager: sessionManager ?? SessionManager.inMemory(registryDir),
 			settings,
-			model: sonnet45,
+			model: model ?? undefined,
 			disableExtensionDiscovery: true,
 			hasUI: false,
 			enableMCP: false,
@@ -140,5 +144,87 @@ describe("createAgentSession() with a Settings instance shared by a live parent 
 		expect(session.activeModelProfile).toBe("startup");
 		expect(session.settings.getModelRole("plan")).toBe(selector(sonnet45));
 		expect(session.settings.getModelRole("smol")).toBe(selector(haiku));
+	});
+
+	// Invariant: a session launched on a startup profile (config or `--model-profile`) keeps that bundle
+	// in every child it spawns or forks, and each CLI role flag still beats the bundle on the role it names.
+	describe("a /fork or /spawn child of a session that never switched profiles", () => {
+		const profiles = { fast: { default: selector(haiku), plan: selector(haiku), smol: selector(haiku) } };
+		const overrides: Array<[string, Record<string, string>]> = [
+			["no flag", {}],
+			["--model", { default: selector(sonnet45) }],
+			["--smol", { smol: selector(sonnet46) }],
+			["--model and --smol", { default: selector(sonnet45), smol: selector(sonnet46) }],
+		];
+
+		async function startupParentFile(dirName: string): Promise<string> {
+			const manager = SessionManager.create(registryDir, path.join(registryDir, dirName));
+			await newSession(Settings.isolated({ modelProfile: "fast", modelProfiles: profiles }), manager);
+			manager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
+			await manager.ensureOnDisk();
+			const file = manager.getSessionFile();
+			if (!file) throw new Error("Expected source session file");
+			return file;
+		}
+
+		function childSettings(modelProfile: string, flags: Record<string, string>): Settings {
+			const settings = Settings.isolated({ modelProfile, modelProfiles: profiles });
+			if (Object.keys(flags).length > 0) settings.overrideModelRoles(flags);
+			return settings;
+		}
+
+		function expectBundleUnderFlags(session: AgentSession, flags: Record<string, string>): void {
+			expect(session.activeModelProfile).toBe("fast");
+			for (const role of ["default", "plan", "smol"]) {
+				expect(session.settings.getModelRole(role)).toBe(flags[role] ?? profiles.fast[role as "default"]);
+			}
+		}
+
+		for (const [label, flags] of overrides) {
+			it(`fork mode keeps the bundle beneath ${label}`, async () => {
+				const source = await startupParentFile(`fork-source-${label}`);
+				const fork = await SessionManager.forkFrom(source, registryDir, path.join(registryDir, `fork-${label}`));
+				expectBundleUnderFlags(await newSession(childSettings("fast", flags), fork), flags);
+			});
+
+			it(`fresh mode keeps the bundle beneath ${label}`, async () => {
+				expectBundleUnderFlags(await newSession(childSettings("fast", flags)), flags);
+			});
+		}
+
+		it("restores the bundle from the transcript when the launch passes an empty --model-profile", async () => {
+			// A grandchild of a pre-fix child got `--model-profile=`; the transcript alone must carry the bundle.
+			const source = await startupParentFile("fork-source-empty-flag");
+			const fork = await SessionManager.forkFrom(source, registryDir, path.join(registryDir, "fork-empty-flag"));
+			expectBundleUnderFlags(await newSession(childSettings("", {}), fork), {});
+		});
+	});
+
+	it("resumes a `--model-profile fast --model X` launch on its profile and offers the profile's default", async () => {
+		const profiles = { fast: { default: selector(haiku), plan: selector(haiku) } };
+		const launch = Settings.isolated({ modelProfile: "fast", modelProfiles: profiles });
+		launch.overrideModelRoles({ default: selector(sonnet45) });
+		const manager = SessionManager.create(registryDir, path.join(registryDir, "resume-cli-profile"));
+		await newSession(launch, manager);
+		manager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
+		await manager.ensureOnDisk();
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Expected session file");
+
+		// Plain `omp --resume`: neither flag, and the config names no startup profile.
+		const resumed = await newSession(
+			Settings.isolated({ modelProfiles: profiles }),
+			await SessionManager.open(file, path.join(registryDir, "resume-cli-profile")),
+			null,
+		);
+
+		expect(resumed.activeModelProfile).toBe("fast");
+		expect(resumed.model?.id).toBe(sonnet45.id);
+		expect(resumed.settings.getModelRole("plan")).toBe(selector(haiku));
+		expect(resumed.takeStaleModelProfile()).toMatchObject({
+			profile: "fast",
+			role: "default",
+			model: { id: haiku.id },
+		});
 	});
 });

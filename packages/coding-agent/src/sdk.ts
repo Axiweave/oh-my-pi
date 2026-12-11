@@ -5075,12 +5075,15 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				const initialModel = `${model.provider}/${model.id}`;
 				// The cyber state rides the first model entry, so a resume restores the
 				// protection the session started under instead of re-reading config.
-				// The review plan switch rides it for the same reason.
+				// The review plan switch rides it for the same reason. So does the
+				// startup model profile: without it a fork or resume of a session that
+				// never switched reports no profile and forks its own children with
+				// an empty `--model-profile=`, which drops the bundle's roles there.
 				sessionManager.appendModelChange(
 					initialModel,
 					undefined,
 					false,
-					undefined,
+					settings.installedStartupModelProfile,
 					cyberStartup === "on",
 					options.reviewPlan ?? cfgReviewUsesPlan.get(settings) === true,
 				);
