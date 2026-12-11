@@ -73,6 +73,7 @@
 
 ### Changed
 
+- `/ultrafast` and a configured `ultrafast` tier now fall back to Fast on a model that does not offer Ultrafast (such as GPT-6.3 Astra) instead of leaving the session untiered
 - Master mode now takes precedence over speckit-auto mode. `/master` and `--master` turn speckit-auto mode off and show `Speckit-auto mode off: master mode takes precedence.` instead of a refusal. While master mode is on, a saved speckit-auto state or `speckitAuto.defaultOnStartup` does not turn speckit-auto mode on, after `/new`, `/clear`, `/delete`, or a session switch. Master mode now also carries into a session with a saved speckit-auto state.
 - `omp launch-session` now accepts a `--cwd` that is not a Git checkout when no `--branch` is given. The session starts in `--cwd`. With `--branch`, it still refuses with `--cwd is not a Git checkout`.
 - A session that publishes `cci-state` now also sets the `cci-turn` label at each `agent_end`, in the same `zmx set` call as `cci-state=idle`. The value is the count of `agent_end` events in this omp process, starting at `1`.

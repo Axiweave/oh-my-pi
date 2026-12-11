@@ -29,6 +29,7 @@
 
 ### Fixed
 
+- `resolveModelServiceTier` now degrades an `ultrafast` family selection to `priority` on a model that cannot send Ultrafast but realizes Fast
 - GPT-6.2 system prompts are now sent as leading `developer` input messages on third-party Responses proxies too, so they hit the prompt cache instead of billing at the full input rate every turn ([openai/codex#62312](https://github.com/openai/codex/issues/62312))
 - Anthropic server compaction now accepts custom endpoints when `remoteCompaction.enabled` is true. Model capability checks and explicit opt-outs still apply.
 - `streamSimple` with an API key resolver now fails with the resolver's `MissingApiKeyError` (strict sign-out, disabled account, or restricted pool). Before, it wrapped that error in a `ConfigurationError` with the message "Failed to resolve API key". Other resolver errors are still wrapped.

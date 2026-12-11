@@ -674,9 +674,8 @@ describe("serviceTierFor", () => {
 
 		// First-party OpenAI takes ultrafast as-is.
 		expect(source.serviceTierFor?.(firstParty)).toBe("ultrafast");
-		// Codex realizes it only when discovery advertises it, so the browser must
-		// not label a tier the request would drop.
-		expect(source.serviceTierFor?.(codexUnlisted)).toBeUndefined();
+		// Codex sends Ultrafast only when discovery advertises it; the selection degrades to Fast otherwise.
+		expect(source.serviceTierFor?.(codexUnlisted)).toBe("priority");
 		expect(source.serviceTierFor?.(codexAdvertised)).toBe("ultrafast");
 		// No configured tier for the family.
 		expect(source.serviceTierFor?.(anthropic)).toBeUndefined();

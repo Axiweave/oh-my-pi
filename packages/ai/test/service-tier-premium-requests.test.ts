@@ -77,6 +77,21 @@ describe("resolveModelServiceTier", () => {
 		expect(resolveModelServiceTier(undefined, openai)).toBeUndefined();
 		expect(resolveModelServiceTier({ google: "priority" }, openai)).toBeUndefined();
 	});
+
+	it("degrades an Ultrafast selection to Fast only where the model realizes Fast", () => {
+		const ultrafast = { openai: "ultrafast" } as const;
+		// First-party OpenAI takes it, and a model whose discovery lists it sends it.
+		expect(resolveModelServiceTier(ultrafast, openai)).toBe("ultrafast");
+		expect(resolveModelServiceTier(ultrafast, { ...codex, serviceTiers: ["priority", "ultrafast"] })).toBe(
+			"ultrafast",
+		);
+		// No Fast to fall back to: the selection stands and the wire gate drops it.
+		expect(resolveModelServiceTier(ultrafast, { ...codex, serviceTiers: ["ultrafast"] })).toBe("ultrafast");
+		expect(resolveModelServiceTier(ultrafast, { ...codex, serviceTiers: ["priority"] })).toBe("priority");
+		expect(resolveModelServiceTier(ultrafast, { ...codex, serviceTiers: [] })).toBe("priority");
+		expect(resolveModelServiceTier(ultrafast, customCodex)).toBe("priority");
+		expect(resolveModelServiceTier(ultrafast, anthropic)).toBeUndefined();
+	});
 });
 
 describe("shouldSendServiceTier", () => {
