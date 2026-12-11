@@ -216,7 +216,7 @@ export async function openInEditor(
 
 		// A request without a nonce never opens a buffer in any client, so it is not offered.
 		if (options.origin !== "") {
-			const request = `\x1b]52;e;${quoteOscArg("claude-code-ide-session-editor-request")} ${quoteOscArg(id)} ${quoteOscArg(options.origin)} ${quoteOscArg(tmpFile)}\x1b\\`;
+			const request = `\x1b]52;e;${quoteOscArg("omp-ide-session-editor-request")} ${quoteOscArg(id)} ${quoteOscArg(options.origin)} ${quoteOscArg(tmpFile)}\x1b\\`;
 			ui.terminal.write(hasTerminalMultiplexerSession("tmux") ? wrapTmuxPassthrough(request) : request);
 			const offered = await waitForAnswer(EDITOR_ACK_TIMEOUT_MS);
 			if (offered === "cancel") return null;

@@ -873,7 +873,7 @@ const terminalTitleRuntime: {
 	 *  turns OSC 0 into a console-title set, so `popTerminalTitle()` must then
 	 *  skip its clear or it blanks the title just restored. */
 	nativeTitleRestored: boolean;
-	/** Master mode is on: the brand reads `π◆` so claude-code-ide.el can show it. */
+	/** Master mode is on: the brand reads `π◆` so omp-ide.el can show it. */
 	master: boolean;
 } = {
 	label: undefined,

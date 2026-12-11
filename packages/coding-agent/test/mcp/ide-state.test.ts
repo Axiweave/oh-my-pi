@@ -90,7 +90,7 @@ describe("ideTurnState", () => {
 
 describe("publishIdeSessionState / subscribeIdeState", () => {
 	it("posts the state with the Emacs identity env vars", async () => {
-		process.env.ZMX_SESSION = "cci-omp-proj-x";
+		process.env.ZMX_SESSION = "oi-omp-proj-x";
 		process.env.EMACS_BUFFER_NAME = "*omp[proj]*";
 		const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 		const { manager, sent } = fakeIdeManager({
@@ -109,7 +109,7 @@ describe("publishIdeSessionState / subscribeIdeState", () => {
 				params: {
 					state: "needs-input",
 					directory: getProjectDir(),
-					zmxSession: "cci-omp-proj-x",
+					zmxSession: "oi-omp-proj-x",
 					bufferName: "*omp[proj]*",
 				},
 			},

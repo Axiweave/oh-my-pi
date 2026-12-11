@@ -374,7 +374,7 @@ cleanup is skipped when keeping the source's uncommitted changes.
 
 ```bash
 echo "Fix ENG-123" | omp launch-session --cwd /abs/repo --branch eng-123 \
-  --label cci-launch=x1y2 --json -- omp --profile work --auto-approve
+  --label oi-launch=x1y2 --json -- omp --profile work --auto-approve
 ```
 
 - stdin carries the opening prompt. The prompt goes to the Session through a
@@ -383,16 +383,16 @@ echo "Fix ENG-123" | omp launch-session --cwd /abs/repo --branch eng-123 \
 - `--cwd` is an absolute path to a Git checkout.
 - `--branch` starts the Session in a new worktree. A taken name gets the next
   free `-N` suffix (`eng-123-2`). Without `--branch`, the Session runs in `--cwd`.
-- `--label KEY=VALUE` adds one zmx label. Keys start with `cci-`. Values are
+- `--label KEY=VALUE` adds one zmx label. Keys start with `oi-`. Values are
   stored as base64url.
 - The words after `--` are the omp command that runs in the zmx session.
 
-With `--json`, success prints `{"name":"cci-omp-…","dir":"…","branch":"eng-123"}`
+With `--json`, success prints `{"name":"oi-omp-…","dir":"…","branch":"eng-123"}`
 (`branch` is `null` without `--branch`) and exits 0. A refusal or failure prints
 `{"error":"<reason>"}` and exits 1, and no zmx session, worktree, branch, or
-start file from the call remains. The Session publishes `cci-state` and
-`cci-work` on its zmx session, like a Sibling Session. A Session with no prompt
-publishes `cci-state=idle` with `cci-turn=0` at startup.
+start file from the call remains. The Session publishes `oi-state` and
+`oi-work` on its zmx session, like a Sibling Session. A Session with no prompt
+publishes `oi-state=idle` with `oi-turn=0` at startup.
 
 #### Follow-up packet `pi:send`
 

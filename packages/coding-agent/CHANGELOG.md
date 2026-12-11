@@ -5,6 +5,7 @@
 ### Breaking Changes
 
 - `auth.accountPolicies[].reservePct` is replaced by `capPct` (cap on every window, 1–100) and `windowCapPct` (per-window caps, e.g. `{ 5h: 50, 7d: 40 }`), with no alias. A config that still sets `reservePct` fails with `auth.accountPolicies[i] has unknown fields: reservePct`. Change `reservePct: R` to `capPct: 100 − R`.
+- The Emacs package `claude-code-ide.el` is now `omp-ide.el`, and omp uses its new names, with no alias. A zmx session that omp starts has the name prefix `oi-` instead of `cci-`. The zmx labels are `oi-state`, `oi-turn`, `oi-work`, `oi-parent`, `oi-origin`, `oi-launch`, and `oi-wt-*` instead of `cci-*`, and `omp launch-session --label` accepts only `oi-*` keys. The external editor request calls `omp-ide-session-editor-request`, and a spawn announces itself with `omp-ide-session-spawn-announce`. Update `omp-ide.el` and the Intake tool together with omp. End each `cci-` session, because `/despawn` and the editors do not find it.
 
 ### Added
 

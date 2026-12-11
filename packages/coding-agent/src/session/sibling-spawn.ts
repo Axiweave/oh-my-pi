@@ -40,13 +40,13 @@ export function randomSiblingSuffix(): string {
 
 /**
  * `<prefix>omp-<sanitized basename of dir>-<rand>`. The prefix is the text of
- * `parentName` before its first `omp-`, else `cci-`. The basename is sanitized
- * like `claude-code-ide-zmx--sanitize`: lowercased, each run of other
+ * `parentName` before its first `omp-`, else `oi-`. The basename is sanitized
+ * like `omp-ide-zmx--sanitize`: lowercased, each run of other
  * characters turned into `-`, outer `-` trimmed.
  */
 export function siblingName(parentName: string | undefined, dir: string, rand: string): string {
 	const at = parentName?.indexOf("omp-") ?? -1;
-	const prefix = parentName !== undefined && at >= 0 ? parentName.slice(0, at) : "cci-";
+	const prefix = parentName !== undefined && at >= 0 ? parentName.slice(0, at) : "oi-";
 	const base =
 		path
 			.basename(dir)
@@ -71,7 +71,7 @@ export function encodeLabels(record: ZmxLabels): string {
 		.join(" ");
 }
 
-/** Parse `zmx list`: one tab-separated `k=v` row per session; `cci-*` values are decoded. */
+/** Parse `zmx list`: one tab-separated `k=v` row per session; `oi-*` values are decoded. */
 export function parseZmxList(stdout: string): ZmxListEntry[] {
 	const entries: ZmxListEntry[] = [];
 	for (const line of stdout.split("\n")) {
@@ -81,7 +81,7 @@ export function parseZmxList(stdout: string): ZmxListEntry[] {
 			if (eq <= 0) continue;
 			const key = field.slice(0, eq);
 			const value = field.slice(eq + 1);
-			fields[key] = key.startsWith("cci-") ? Buffer.from(value, "base64url").toString() : value;
+			fields[key] = key.startsWith("oi-") ? Buffer.from(value, "base64url").toString() : value;
 		}
 		const name = fields.name;
 		if (name) entries.push({ name, fields });
@@ -109,7 +109,7 @@ function zmxFailure(result: ptree.ExecResult): string {
  * creates the session and returns. B must not inherit A's zmx target or Emacs
  * buffer. `startFile` holds B's first message (see {@link takeSpawnStartText});
  * it is set or cleared per child, so B never passes its own on. `publishState`
- * makes B publish `cci-state`/`cci-work` without a `cci-parent` label. On
+ * makes B publish `oi-state`/`oi-work` without an `oi-parent` label. On
  * failure, or when `signal` aborts, the half-made session is killed and the error is thrown.
  */
 export async function createSibling(options: {
@@ -133,7 +133,7 @@ export async function createSibling(options: {
 				ZMX_SESSION: undefined,
 				ZMX_SESSION_PREFIX: undefined,
 				EMACS_BUFFER_NAME: undefined,
-				OMP_SPAWN_PARENT: labels["cci-parent"],
+				OMP_SPAWN_PARENT: labels["oi-parent"],
 				OMP_PUBLISH_STATE: publishState ? "1" : undefined,
 				[SPAWN_START_FILE_ENV]: startFile,
 			},
@@ -182,7 +182,7 @@ export async function spawnSession(options: {
 		}
 	}
 	const dir = worktree?.path ?? options.dir;
-	const name = siblingName(labels["cci-parent"], dir, randomSiblingSuffix());
+	const name = siblingName(labels["oi-parent"], dir, randomSiblingSuffix());
 	let startFile: string | undefined;
 	try {
 		// The ww path and the worktree steps after git do not take the signal, so check it here.
@@ -225,9 +225,9 @@ async function listZmx(): Promise<ZmxListEntry[]> {
 	return parseZmxList(result.stdout);
 }
 
-/** The live zmx sessions whose `cci-parent` label is `parentName`. */
+/** The live zmx sessions whose `oi-parent` label is `parentName`. */
 export async function listChildren(parentName: string): Promise<ZmxListEntry[]> {
-	return (await listZmx()).filter(entry => entry.fields["cci-parent"] === parentName);
+	return (await listZmx()).filter(entry => entry.fields["oi-parent"] === parentName);
 }
 
 const ZMX_CMD_WRAPPERS: Record<string, true> = { command: true, exec: true, env: true, nohup: true };
@@ -235,7 +235,7 @@ const ZMX_CMD_WRAPPERS: Record<string, true> = { command: true, exec: true, env:
 /**
  * The executable of a zmx `cmd=` field: the first word after the wrapper
  * words and `VAR=value` assignments that Emacs also skips when it checks for a
- * known Agent command (`claude-code-ide-zmx-infer-cli-command`).
+ * known Agent command (`omp-ide-zmx-infer-cli-command`).
  */
 export function zmxCmdExecutable(cmd: string | undefined): string | undefined {
 	return cmd
@@ -258,7 +258,7 @@ export async function killSibling(name: string): Promise<void> {
 }
 
 /**
- * The `cci-work` text: the first line of `work` that is not empty and not only
+ * The `oi-work` text: the first line of `work` that is not empty and not only
  * a tag (such as an injected `<system-notice>` line), trimmed, at most 80
  * characters.
  */
@@ -271,23 +271,23 @@ export function spawnWorkText(work: string | undefined): string {
 
 /**
  * Publish B's working state on its own zmx session for the parent's
- * `/despawn` confirmation (`cci-work` is {@link spawnWorkText}). `idle`
- * removes it. A `turn` goes in the same `zmx set` call as `cci-turn`.
+ * `/despawn` confirmation (`oi-work` is {@link spawnWorkText}). `idle`
+ * removes it. A `turn` goes in the same `zmx set` call as `oi-turn`.
  * Never rejects: a failure is logged at debug.
  */
 export async function publishState(state: "working" | "idle", work?: string, turn?: number): Promise<void> {
 	const session = process.env.ZMX_SESSION;
 	if (!session) return;
-	const labels: ZmxLabels = { "cci-state": state, "cci-work": state === "working" ? spawnWorkText(work) : "" };
-	if (turn !== undefined) labels["cci-turn"] = String(turn);
+	const labels: ZmxLabels = { "oi-state": state, "oi-work": state === "working" ? spawnWorkText(work) : "" };
+	if (turn !== undefined) labels["oi-turn"] = String(turn);
 	try {
 		const result = await ptree.exec(["zmx", "set", session, ...encodeLabels(labels).split(" ")], {
 			allowNonZero: true,
 			timeout: ZMX_TIMEOUT_MS,
 		});
-		if (result.exitCode !== 0) logger.debug("zmx set cci-state failed", { session, error: zmxFailure(result) });
+		if (result.exitCode !== 0) logger.debug("zmx set oi-state failed", { session, error: zmxFailure(result) });
 	} catch (error) {
-		logger.debug("zmx set cci-state failed", { session, error: String(error) });
+		logger.debug("zmx set oi-state failed", { session, error: String(error) });
 	}
 }
 
@@ -295,7 +295,7 @@ export async function publishState(state: "working" | "idle", work?: string, tur
 export function writeSpawnAnnouncement(name: string): void {
 	writeTerminalSequence(
 		wrapTmuxPassthroughIfNeeded(
-			`\x1b]52;e;${quoteOscArg("claude-code-ide-session-spawn-announce")} ${quoteOscArg(name)}\x1b\\`,
+			`\x1b]52;e;${quoteOscArg("omp-ide-session-spawn-announce")} ${quoteOscArg(name)}\x1b\\`,
 		),
 	);
 }
@@ -350,19 +350,19 @@ export function takeSpawnStartText(): string | undefined {
 /** Labels that record a worktree the spawn created. */
 export function worktreeLabels(wt: SessionWorktree): ZmxLabels {
 	return {
-		"cci-wt-path": wt.path,
-		"cci-wt-branch": wt.branch,
-		"cci-wt-base": wt.baseCommit,
-		"cci-wt-source": wt.sourceCwd,
+		"oi-wt-path": wt.path,
+		"oi-wt-branch": wt.branch,
+		"oi-wt-base": wt.baseCommit,
+		"oi-wt-source": wt.sourceCwd,
 	};
 }
 
-/** The spawned worktree, only when all four `cci-wt-*` labels are present. */
+/** The spawned worktree, only when all four `oi-wt-*` labels are present. */
 export function worktreeFromLabels(labels: ZmxLabels): SessionWorktree | undefined {
-	const wtPath = labels["cci-wt-path"];
-	const branch = labels["cci-wt-branch"];
-	const baseCommit = labels["cci-wt-base"];
-	const sourceCwd = labels["cci-wt-source"];
+	const wtPath = labels["oi-wt-path"];
+	const branch = labels["oi-wt-branch"];
+	const baseCommit = labels["oi-wt-base"];
+	const sourceCwd = labels["oi-wt-source"];
 	if (wtPath === undefined || branch === undefined || baseCommit === undefined || sourceCwd === undefined) {
 		return undefined;
 	}

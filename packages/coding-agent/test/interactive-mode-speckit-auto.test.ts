@@ -893,7 +893,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			session.agent.emitExternalEvent({ type: "message_start", message: kickoff() });
 			await flush();
 			const spawnReply: AssistantMessage = {
-				...createAssistantMessage("Spawned cci-omp-1."),
+				...createAssistantMessage("Spawned oi-omp-1."),
 				stopReason: "stop",
 				timestamp: ++clock,
 			};

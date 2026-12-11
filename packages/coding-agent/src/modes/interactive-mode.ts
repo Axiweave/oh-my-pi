@@ -2025,11 +2025,11 @@ export class InteractiveMode implements InteractiveModeContext {
 	#spawnKickoffSending = false;
 	// The overview answer for the open /spawn window; undefined until a `plan` call.
 	#spawnPlan: { approved: boolean; remaining: number } | undefined;
-	// Spawned child side: a run started and its first message decides `cci-work`.
+	// Spawned child side: a run started and its first message decides `oi-work`.
 	#spawnWorkPending = false;
 	// Spawned child side: chains `zmx set` calls so a late `working` never lands after `idle`.
 	#spawnStatePublish: Promise<void> = Promise.resolve();
-	// Spawned child side: agent_end count, published as `cci-turn`.
+	// Spawned child side: agent_end count, published as `oi-turn`.
 	#spawnTurn = 0;
 	#vibeModePreviousTools: string[] | undefined;
 	#vibeModeOwnerScope: VibeOwnerScope | undefined;
@@ -3142,7 +3142,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			}),
 			cfgLiveUiSettings.listen(this.settings, (next, previous) => this.#applyUiSettingChanges(next, previous)),
 		);
-		// A child with no start prompt is idle now, at turn 0. Its outside caller sends nothing before the first `cci-state`.
+		// A child with no start prompt is idle now, at turn 0. Its outside caller sends nothing before the first `oi-state`.
 		if (!options.spawnStart && publishesSpawnState) {
 			this.#spawnStatePublish = this.#spawnStatePublish.then(() => publishState("idle", undefined, 0));
 		}
@@ -9305,9 +9305,9 @@ export class InteractiveMode implements InteractiveModeContext {
 					: []),
 			],
 			env: launch.env,
-			// Emacs (claude-code-ide) never moves the focus to a `cci-origin=master` session,
+			// Emacs (omp-ide) never moves the focus to an `oi-origin=master` session,
 			// so the user's chat with the master session is not interrupted.
-			labels: this.masterModeEnabled ? { "cci-parent": parent, "cci-origin": "master" } : { "cci-parent": parent },
+			labels: this.masterModeEnabled ? { "oi-parent": parent, "oi-origin": "master" } : { "oi-parent": parent },
 			publishState: false,
 			settings: this.settings,
 		});
@@ -9321,7 +9321,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		return result;
 	}
 
-	/** Spawned child side: publish `cci-state`/`cci-work` on this zmx session for the parent's `/despawn`. */
+	/** Spawned child side: publish `oi-state`/`oi-work` on this zmx session for the parent's `/despawn`. */
 	#publishSpawnState(event: AgentSessionEvent): void {
 		if (event.type === "agent_start") {
 			// The run's first message joins `session.messages` only at its message_end.
@@ -9377,8 +9377,8 @@ export class InteractiveMode implements InteractiveModeContext {
 			}
 		}
 		const title = [`End child session ${name}?`];
-		if (child.fields["cci-state"] === "working") {
-			const work = child.fields["cci-work"];
+		if (child.fields["oi-state"] === "working") {
+			const work = child.fields["oi-work"];
 			title.push(work ? `It is working on: ${work}` : "It is working on a turn.");
 		}
 		if (action === "prompt" && worktree && state) {

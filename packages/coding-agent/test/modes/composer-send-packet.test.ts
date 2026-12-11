@@ -292,10 +292,10 @@ describe("InteractiveMode pi:send handler", () => {
 			);
 	}
 
-	/** Runs `body` with this process in a zmx session that publishes `cci-state`. */
+	/** Runs `body` with this process in a zmx session that publishes `oi-state`. */
 	async function inPublishingChild(body: () => Promise<void>) {
 		const env = { ZMX_SESSION: process.env.ZMX_SESSION, OMP_PUBLISH_STATE: process.env.OMP_PUBLISH_STATE };
-		process.env.ZMX_SESSION = "cci-send-startup";
+		process.env.ZMX_SESSION = "oi-send-startup";
 		process.env.OMP_PUBLISH_STATE = "1";
 		try {
 			await body();
@@ -307,7 +307,7 @@ describe("InteractiveMode pi:send handler", () => {
 		}
 	}
 
-	it("publishes cci-state=idle at turn 0 once at startup when the child has no start prompt", async () => {
+	it("publishes oi-state=idle at turn 0 once at startup when the child has no start prompt", async () => {
 		await inPublishingChild(async () => {
 			await harness();
 			const exec = vi
@@ -318,7 +318,7 @@ describe("InteractiveMode pi:send handler", () => {
 			await mode!.init({ suppressWelcomeIntro: true });
 			for (let i = 0; i < 100 && zmxSetLabels(exec).length < 1; i++) await Promise.resolve();
 			for (let i = 0; i < 20; i++) await Promise.resolve();
-			expect(zmxSetLabels(exec)).toEqual([{ "cci-state": "idle", "cci-work": "", "cci-turn": "0" }]);
+			expect(zmxSetLabels(exec)).toEqual([{ "oi-state": "idle", "oi-work": "", "oi-turn": "0" }]);
 		});
 	});
 
@@ -395,7 +395,7 @@ describe("InteractiveMode pi:send handler", () => {
 				["prompt", "start", "steer"],
 				["prompt", "follow-up", "followUp"],
 			]);
-			// Each follow-up turn reaches the cci-state subscriber that init set up.
+			// Each follow-up turn reaches the oi-state subscriber that init set up.
 			const turn = [
 				{ type: "agent_start" },
 				{ type: "message_start", message: { role: "user", content: "follow-up", timestamp: 1 } },
@@ -403,12 +403,12 @@ describe("InteractiveMode pi:send handler", () => {
 			] as unknown as AgentSessionEvent[];
 			for (let n = 0; n < 2; n++) for (const event of turn) for (const listener of listeners) await listener(event);
 			for (let i = 0; i < 100 && zmxSetLabels(exec).length < 4; i++) await Promise.resolve();
-			// With a start prompt, no idle at startup: cci-turn rides with cci-state=idle, 1 then 2.
+			// With a start prompt, no idle at startup: oi-turn rides with oi-state=idle, 1 then 2.
 			expect(zmxSetLabels(exec)).toEqual([
-				{ "cci-state": "working", "cci-work": "follow-up" },
-				{ "cci-state": "idle", "cci-work": "", "cci-turn": "1" },
-				{ "cci-state": "working", "cci-work": "follow-up" },
-				{ "cci-state": "idle", "cci-work": "", "cci-turn": "2" },
+				{ "oi-state": "working", "oi-work": "follow-up" },
+				{ "oi-state": "idle", "oi-work": "", "oi-turn": "1" },
+				{ "oi-state": "working", "oi-work": "follow-up" },
+				{ "oi-state": "idle", "oi-work": "", "oi-turn": "2" },
 			]);
 		});
 	});

@@ -2,7 +2,7 @@ import { getProjectDir, logger, onProjectDirChanged } from "@oh-my-pi/pi-utils";
 import type { MCPManager } from "./manager";
 import { setTerminalTitleIdeState } from "../utils/title-generator";
 
-/** Session lifecycle state shown by IDE integrations such as claude-code-ide.el. */
+/** Session lifecycle state shown by IDE integrations such as omp-ide.el. */
 export type IdeSessionState = "idle" | "working" | "needs-input" | "done" | "failed";
 
 /**
