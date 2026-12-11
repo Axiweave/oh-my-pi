@@ -43,7 +43,6 @@ export interface SessionInfo {
 	continuationOf?: string;
 	created: Date;
 	modified: Date;
-	messageCount: number;
 	/** Persisted assistant turns; zero means the agent never replied (0-turn session). */
 	assistantTurns?: number;
 	/** File size in bytes on disk; used for compact list rendering. */
@@ -274,29 +273,18 @@ function extractStringProperty(source: string, name: string, startIndex = 0): st
 	return decodeJsonStringFragment(source.slice(valueStart));
 }
 
-function countRoleMarkers(content: string, role: "assistant" | "user" | "message"): number {
-	const key = role === "message" ? '"type"' : '"role"';
-	const want = role === "message" ? "message" : role;
+function countAssistantMarkers(content: string): number {
 	let count = 0;
 	let index = 0;
 	while (index < content.length) {
-		const keyIndex = content.indexOf(key, index);
+		const keyIndex = content.indexOf('"role"', index);
 		if (keyIndex === -1) break;
-		const colonIndex = content.indexOf(":", keyIndex + key.length);
+		const colonIndex = content.indexOf(":", keyIndex + 6);
 		if (colonIndex === -1) break;
-		const value = extractStringProperty(content, role === "message" ? "type" : "role", keyIndex);
-		if (value === want) count++;
+		if (extractStringProperty(content, "role", keyIndex) === "assistant") count++;
 		index = colonIndex + 1;
 	}
 	return count;
-}
-
-function countMessageMarkers(content: string): number {
-	return countRoleMarkers(content, "message");
-}
-
-function countAssistantMarkers(content: string): number {
-	return countRoleMarkers(content, "assistant");
 }
 
 function extractFirstDisplayMessageFromPrefix(content: string): string | undefined {
@@ -443,7 +431,6 @@ async function scanSessionFile(
 			return undefined;
 		}
 
-		let parsedMessageCount = 0;
 		let assistantTurns = 0;
 		let firstMessage = "";
 		const allMessages: string[] = [];
@@ -457,7 +444,6 @@ async function scanSessionFile(
 			}
 
 			if (entry.type === "message" && entry.message) {
-				parsedMessageCount++;
 				if (entry.message.role === "assistant") assistantTurns++;
 
 				if (entry.message.role === "user" || entry.message.role === "assistant") {
@@ -475,7 +461,6 @@ async function scanSessionFile(
 		}
 
 		firstMessage ||= extractFirstDisplayMessageFromPrefix(content) ?? "";
-		const messageCount = Math.max(parsedMessageCount, countMessageMarkers(content));
 		// Either bounded window may hold the only copy of an assistant record,
 		// and neither may: a >prefix record before a >suffix tail leaves the
 		// middle unexamined. When both windows miss, ask the backend for a full
@@ -497,7 +482,6 @@ async function scanSessionFile(
 			continuationOf: header.continuationOf,
 			created: new Date(header.timestamp ?? ""),
 			modified: mtime,
-			messageCount,
 			assistantTurns,
 			size,
 			firstMessage: firstMessage || "(no messages)",

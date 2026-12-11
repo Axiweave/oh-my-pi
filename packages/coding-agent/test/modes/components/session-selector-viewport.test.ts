@@ -17,7 +17,6 @@ function makeTitledSessions(count: number): SessionInfo[] {
 		title: `TITLE_${i}`,
 		created: new Date("2024-01-01T00:00:00Z"),
 		modified: new Date("2024-01-02T00:00:00Z"),
-		messageCount: 1,
 		size: 1024,
 		firstMessage: `body content ${i}`,
 		allMessagesText: `body content ${i}`,

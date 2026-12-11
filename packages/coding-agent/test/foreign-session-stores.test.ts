@@ -278,7 +278,6 @@ describe("ClaudeSessionStore", () => {
 		const { info, store } = await createClaudeFixture();
 
 		expect(info.firstMessage).toBe("First prompt");
-		expect(info.messageCount).toBe(2);
 		expect(info.cwd).toBe(path.join(tempRoot, "project-with-hyphen"));
 		const manager = await store.load(info);
 		expect(manager.getSessionFile()).toBeUndefined();

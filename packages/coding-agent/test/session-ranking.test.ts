@@ -15,7 +15,6 @@ function makeSession(id: string, overrides: Partial<SessionInfo> = {}): SessionI
 		cwd: "/repo",
 		created: new Date(0),
 		modified: new Date(0),
-		messageCount: 1,
 		size: 100,
 		firstMessage: "",
 		allMessagesText: "",

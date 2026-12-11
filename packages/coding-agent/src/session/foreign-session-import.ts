@@ -25,7 +25,6 @@ export function foreignSessionInfoToSessionInfo(info: ForeignSessionInfo): Sessi
 		title: info.title,
 		created: info.created,
 		modified: info.modified,
-		messageCount: info.messageCount ?? 0,
 		size: 0,
 		firstMessage,
 		allMessagesText: firstMessage,

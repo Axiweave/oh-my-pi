@@ -13,7 +13,7 @@
 import * as path from "node:path";
 import { previewLine, shortenPath, TRUNCATE_LENGTHS } from "@oh-my-pi/pi-tui/render/render-utils";
 import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
-import { formatAge, formatCount } from "@oh-my-pi/pi-utils";
+import { formatAge, formatBytes, formatCount } from "@oh-my-pi/pi-utils";
 import { type HistoryEntry, HistoryStorage } from "../session/history-storage";
 import { listSessionRecaps, type SessionRecap } from "../session/session-index";
 import {
@@ -38,7 +38,8 @@ export interface ArchiveSession {
 	title: string;
 	created: string;
 	modified: string;
-	messages: number;
+	/** Session file size in bytes; shows how long the session is. */
+	size: number;
 	status?: SessionStatus;
 	/** Newest journaled idle recap. */
 	recap?: string;
@@ -132,7 +133,7 @@ export async function archiveSessions(cwd: string | undefined, limit: number): P
 	for (const session of records) {
 		const facts = [shortId(session.id), ago(session.modified)];
 		if (!cwd && session.project) facts.push(shortenPath(session.project));
-		facts.push(formatCount("msg", session.messages));
+		facts.push(formatBytes(session.size));
 		if (session.status && session.status !== "complete" && session.status !== "unknown") facts.push(session.status);
 		facts.push(session.title);
 		lines.push(`- ${facts.join(" · ")}`);
@@ -163,7 +164,7 @@ export async function archiveSession(idOrFile: string, limit: number): Promise<A
 	};
 
 	const facts = [`project ${shortenPath(record.project)}`, `created ${ago(record.created)}`];
-	facts.push(`active ${ago(record.modified)}`, formatCount("msg", record.messages));
+	facts.push(`active ${ago(record.modified)}`, formatBytes(record.size));
 	if (record.status) facts.push(record.status);
 	const lines = [`Session ${record.id} · ${record.title}`, facts.join(" · "), `file ${shortenPath(record.file)}`];
 	if (record.parent) lines.push(`forked from ${shortenPath(record.parent)}`);
@@ -249,7 +250,7 @@ function toArchiveSession(info: SessionInfo, recap: string | undefined): Archive
 		title: sessionDisplayName(info),
 		created: created.toISOString(),
 		modified: info.modified.toISOString(),
-		messages: info.messageCount,
+		size: info.size,
 		status: info.status,
 		recap,
 	};

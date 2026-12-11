@@ -23,7 +23,6 @@ interface ClaudeHistoryMetadata {
 	cwd?: string;
 	created: number;
 	modified: number;
-	messageCount: number;
 }
 
 interface ConvertedMessage {
@@ -92,7 +91,7 @@ async function readHistoryIndex(file: string): Promise<Map<string, ClaudeHistory
 			const text = rawText ? cleanPreview(rawText) : undefined;
 			const cwd = stringField(value, "project");
 			if (!previous) {
-				metadata.set(id, { created: timestamp, modified: timestamp, firstMessage: text, cwd, messageCount: 1 });
+				metadata.set(id, { created: timestamp, modified: timestamp, firstMessage: text, cwd });
 				continue;
 			}
 			if (timestamp < previous.created) {
@@ -101,7 +100,6 @@ async function readHistoryIndex(file: string): Promise<Map<string, ClaudeHistory
 			}
 			previous.modified = Math.max(previous.modified, timestamp);
 			if (!previous.firstMessage && text) previous.firstMessage = text;
-			previous.messageCount += 1;
 			if (!previous.cwd && cwd) previous.cwd = cwd;
 		}
 	} catch {
@@ -395,7 +393,6 @@ export class ClaudeSessionStore implements ForeignSessionStore {
 					created: new Date(createdMs),
 					modified: new Date(modifiedMs),
 					firstMessage: indexed?.firstMessage,
-					messageCount: indexed?.messageCount,
 				});
 			} catch {
 				// Files may disappear while Claude rotates its session store.

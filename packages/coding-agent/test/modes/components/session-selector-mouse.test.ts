@@ -15,7 +15,6 @@ function makeSession(id: string, title: string | undefined): SessionInfo {
 		title,
 		created: new Date("2024-01-01T00:00:00Z"),
 		modified: new Date("2024-01-02T00:00:00Z"),
-		messageCount: 1,
 		size: 1024,
 		firstMessage: `body for ${id}`,
 		allMessagesText: `body for ${id}`,

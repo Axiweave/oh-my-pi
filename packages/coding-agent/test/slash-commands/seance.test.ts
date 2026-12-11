@@ -26,7 +26,6 @@ function sourceSession(path: string): SessionInfo {
 		cwd: "/repo",
 		created: new Date(1),
 		modified: new Date(2),
-		messageCount: 1,
 		size: 16,
 		firstMessage: "Continue the previous investigation",
 		allMessagesText: "Continue the previous investigation",

@@ -304,7 +304,6 @@ describe("single-instance menus", () => {
 			cwd: "/repo",
 			created: new Date(1),
 			modified: new Date(2),
-			messageCount: 1,
 			size: 16,
 			firstMessage: "Inspect the old session",
 			allMessagesText: "Inspect the old session",

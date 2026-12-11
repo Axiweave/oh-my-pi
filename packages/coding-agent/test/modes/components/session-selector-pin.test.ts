@@ -17,7 +17,6 @@ function session(id: string, modified: string): SessionInfo {
 		title: `${id} shared`,
 		created: new Date(modified),
 		modified: new Date(modified),
-		messageCount: 1,
 		size: 0,
 		firstMessage: `${id} prompt`,
 		allMessagesText: `${id} prompt`,

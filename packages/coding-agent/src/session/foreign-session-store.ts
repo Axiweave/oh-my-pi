@@ -12,7 +12,6 @@ export interface ForeignSessionInfo {
 	readonly title?: string;
 	readonly created: Date;
 	readonly modified: Date;
-	readonly messageCount?: number;
 	readonly firstMessage?: string;
 }
 

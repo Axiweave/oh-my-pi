@@ -20,7 +20,6 @@ function createSession(id: string, status: SessionStatus | undefined): SessionIn
 		title: `Session ${id}`,
 		created: new Date("2024-01-01T00:00:00Z"),
 		modified: new Date("2024-01-02T00:00:00Z"),
-		messageCount: 1,
 		size: 2048,
 		firstMessage: `first message ${id}`,
 		allMessagesText: `first message ${id}`,

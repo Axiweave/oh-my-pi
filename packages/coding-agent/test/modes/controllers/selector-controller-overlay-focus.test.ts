@@ -154,7 +154,6 @@ describe("SelectorController session replacement overlay", () => {
 			title: "Resume target",
 			created: new Date("2026-01-01T00:00:00Z"),
 			modified: new Date("2026-01-02T00:00:00Z"),
-			messageCount: 2,
 			size: 1,
 			firstMessage: "first",
 			allMessagesText: "first second",

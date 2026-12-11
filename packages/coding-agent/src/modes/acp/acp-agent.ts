@@ -2736,7 +2736,6 @@ export class AcpAgent implements Agent {
 			title: session.title,
 			updatedAt: session.modified.toISOString(),
 			_meta: {
-				messageCount: session.messageCount,
 				size: session.size,
 			},
 		};
