@@ -15,6 +15,7 @@ import { cfgToolsMaxTimeout } from "../tools/settings";
 import { TOOL_TIMEOUTS } from "../tools/tool-timeouts";
 import { shellJobLaunch, shellJobNotice, validateShellJobTimeout } from "../exec/shell-job-controller";
 import { ToolError } from "../tools/tool-errors";
+import { hasWaitTool } from "../tools/wait";
 import { bashInterception } from "../tools/bash-interceptor";
 import { extractLeadingCdTarget } from "../tools/shell-tokenize";
 import { isRecord } from "@oh-my-pi/pi-utils";
@@ -165,7 +166,7 @@ export async function runEvalShell(args: unknown, options: EvalShellBridgeOption
 	});
 	if (truncated) chunks.push(`\n[output truncated: sh() keeps the first ${MAX_OUTPUT_CHARS} characters]\n`);
 	const promoted = result.backgroundJobs?.length
-		? shellJobNotice(result.backgroundJobs, session.backgroundLifecycle === "interactive")
+		? shellJobNotice(result.backgroundJobs, session.backgroundLifecycle === "interactive", hasWaitTool(session))
 		: undefined;
 	if (promoted) chunks.push("\n\n", promoted);
 	const output = chunks.join("");

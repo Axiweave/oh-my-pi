@@ -17,6 +17,7 @@ for (const lifecycle of ["externalHost", "interactive"] as const) {
 		timeout: { kind: "omitted" },
 		strictScope: false,
 		lifecycle,
+		waitTool: true,
 	};
 	const admission = controller.admit(shell, launch);
 	const { jobs } = await shell.run({ command: "/bin/sleep 30 >/dev/null 2>&1 & echo $!", observeJobs: true });

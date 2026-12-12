@@ -14,6 +14,7 @@ import type { ToolSession } from "../tools/registry";
 import { formatTimeoutNotice } from "../tools/details/bash";
 import { ToolError } from "../tools/tool-errors";
 import { TOOL_TIMEOUTS } from "../tools/tool-timeouts";
+import { hasWaitTool } from "../tools/wait";
 
 export type ShellJobTimeout = { kind: "omitted" } | { kind: "finite"; deadline: ShellDeadline } | { kind: "unlimited" };
 
@@ -38,6 +39,8 @@ export interface ShellJobLaunch {
 	openAsyncNotify?: ToolSession["openAsyncNotify"];
 	sanitize?: (text: string) => string;
 	parentJobId?: string;
+	/** The owner may call `wait`, so the promoted-job notice may name it. */
+	waitTool: boolean;
 }
 
 export function validateShellJobTimeout(session: ToolSession, seconds: number | undefined, maxTimeout: number): void {
@@ -80,6 +83,7 @@ export function shellJobLaunch(
 		lifecycle: session.backgroundLifecycle ?? "externalHost",
 		waitShellJobs: session.waitShellJobs,
 		openAsyncNotify: session.openAsyncNotify?.bind(session),
+		waitTool: hasWaitTool(session),
 	};
 }
 
@@ -98,7 +102,7 @@ export interface PublishedShellJob {
 	readonly streams: boolean;
 }
 
-export function shellJobNotice(jobs: readonly PublishedShellJob[], interactive: boolean): string {
+export function shellJobNotice(jobs: readonly PublishedShellJob[], interactive: boolean, waitTool: boolean): string {
 	const now = Date.now();
 	return prompt
 		.render(bashPromoted, {
@@ -113,6 +117,7 @@ export function shellJobNotice(jobs: readonly PublishedShellJob[], interactive: 
 						: `deadline in ${formatDuration(Math.max(0, deadlineAt - now))}`,
 			})),
 			interactive,
+			waitTool,
 		})
 		.trim();
 }
@@ -311,7 +316,7 @@ export class ShellJobController {
 								{ ...launch, parentJobId: jobId },
 								deadlineAt,
 							);
-							text += `\n\n${shellJobNotice(children, launch.lifecycle === "interactive")}`;
+							text += `\n\n${shellJobNotice(children, launch.lifecycle === "interactive", launch.waitTool)}`;
 						}
 					}
 					try {

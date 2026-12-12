@@ -298,8 +298,9 @@ function elapsedReport(
 	});
 }
 
-/** Whether `session` has the `wait` tool active, so prompts may point blocked callers at it. */
+/** Whether prompts may point `session`'s blocked callers at `wait`: active, and not refused by master mode. */
 export function hasWaitTool(session: ToolSession): boolean {
+	if (session.getMasterModeState?.()?.enabled) return false;
 	return session.isToolActive?.("wait") ?? true;
 }
 

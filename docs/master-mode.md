@@ -50,6 +50,8 @@ While the mode is on, the guard runs before every main-agent tool call. A refuse
 | `wait` | Refused (`wait`). |
 | Any other tool, MCP tool, or extension tool | Refused (`other`). |
 
+While the mode is on, the `bash` and `task` descriptions and the background-job notices do not tell the model to use `wait`. A `/master` toggle rebuilds the system prompt so that the descriptions match the mode.
+
 `TaskTool` refuses with the `foreground-task` text when any of these is true:
 
 - The session has no async job manager.

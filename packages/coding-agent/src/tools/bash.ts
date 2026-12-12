@@ -57,6 +57,7 @@ import {
 import { shellChangeSnapshots } from "../commit/selective/journal";
 import { earlierCalls, everyCall, OBSERVED_BY } from "./earlier-calls";
 import { BashRunAccess } from "./bash-access";
+import { hasWaitTool } from "./wait";
 import { type BoardEntry, registerOnBoard } from "../daemon/client";
 import { applyDirenvPreflight, type BashResult, executeBash, sessionShellEnv } from "../exec/bash-executor";
 import { BASH_SESSION_ENV, bashSessionTag } from "../exec/session-processes";
@@ -1143,6 +1144,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			timedPromotion: this.session.timedPromotion !== false,
 			autoBackgroundSeconds: FOREGROUND_WINDOW_MS / 1000,
 			approvalPatternsActive,
+			waitTool: hasWaitTool(this.session),
 			allowCompoundCommands:
 				cfgBashAllowCompoundCommands.get(this.session.settings) && bashApprovalDialect(shellConfig.shell) !== null,
 			hasLaunch: this.#launchEnabled,
@@ -1487,7 +1489,9 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		if (fork && !fork.carried) notices.push(FORK_STATE_LOST_NOTICE);
 		const published = "backgroundJobs" in result ? result.backgroundJobs : undefined;
 		if (published?.length)
-			notices.push(shellJobNotice(published, this.session.backgroundLifecycle === "interactive"));
+			notices.push(
+				shellJobNotice(published, this.session.backgroundLifecycle === "interactive", hasWaitTool(this.session)),
+			);
 		else if (fork?.jobs && !published) notices.push(FORK_JOBS_NOTICE);
 		if (notices.length > 0) outputLines.push("", ...notices);
 		// Shaped output already leads with its exit status.

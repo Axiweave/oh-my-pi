@@ -27,4 +27,4 @@ MCP servers (ephemeral, this session):
 {% if timedPromotion %}
 Non-`pty` commands still running after {{autoBackgroundSeconds}}s (or 1s before the deadline, if sooner) return a job ID unless the job cap is full.
 {% endif %}
-Need a job's outcome? Use `wait`, not `sleep; tail` or `while pgrep`. A build lock? Run the build; let it wait on the lock.
+{% if waitTool %}Need a job's outcome? Use `wait`, not `sleep; tail` or `while pgrep`.{% else %}A job's outcome arrives by itself; NEVER poll with `sleep; tail` or `while pgrep`.{% endif %} A build lock? Run the build; let it wait on the lock.

@@ -3730,7 +3730,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (this.#spawnPreviousTools) return;
 		const enabled = this.session.getEnabledToolNames();
 		const want = this.masterModeEnabled && Boolean(process.env.ZMX_SESSION);
-		if (want === enabled.includes("spawn_session")) return;
+		// No roster change: still rebuild, since `bash`/`task` descriptions drop their `wait` hint in master mode.
+		if (want === enabled.includes("spawn_session")) return this.session.refreshBaseSystemPrompt();
 		await this.session.setActiveToolsByName(
 			want ? [...enabled, "spawn_session"] : enabled.filter(name => name !== "spawn_session"),
 		);
