@@ -2,27 +2,24 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:
 import * as os from "node:os";
 import * as path from "node:path";
 import { Settings, settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { resolveLocalUrlToPath } from "@oh-my-pi/pi-coding-agent/internal-urls/local-protocol";
 import { InputController } from "@oh-my-pi/pi-coding-agent/modes/controllers/input-controller";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
-import { cfgImagesAutoResize } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { cfgImagesNoAutoResize } from "@oh-my-pi/pi-coding-agent/modes/settings";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import * as imageResize from "@oh-my-pi/pi-coding-agent/utils/image-resize";
-import { Input, TUI } from "@oh-my-pi/pi-tui";
-import { KeybindingsManager } from "@oh-my-pi/pi-tui/app-keybindings";
-import * as imageLoading from "@oh-my-pi/pi-tui/chat/image-loading";
-import { Composer } from "@oh-my-pi/pi-tui/prompt/composer";
-import { chipLabel } from "@oh-my-pi/pi-tui/prompt/composer-attachments";
-import { CustomEditor } from "@oh-my-pi/pi-tui/prompt/custom-editor";
-import * as imageReferences from "@oh-my-pi/pi-tui/prompt/image-references";
-import { imageAttachmentSource } from "@oh-my-pi/pi-tui/prompt/image-source";
-import { getEditorTheme, initTheme } from "@oh-my-pi/pi-tui/theme";
+import { KeybindingsManager } from "@oh-my-pi/pi-coding-agent/config/keybindings/keybindings";
+import * as imageLoading from "@oh-my-pi/pi-coding-agent/utils/image-input";
+import { imageAttachmentSource } from "@oh-my-pi/pi-coding-agent/utils/image-source";
+import { Composer } from "../src/ui/composer";
+import { initTheme } from "../src/ui/theme/service";
+import * as uiHelpers from "../src/modes/utils/ui-helpers";
 import { setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
-import { VirtualTerminal } from "../../tui/test/virtual-terminal";
+import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
 import { createInteractiveModeContext } from "./helpers/interactive-mode-context";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "./helpers/settings-test-state";
+import { tiffRaster } from "./helpers/tiff-raster";
 import { createTestSession } from "./utilities";
 
 const PNG = Buffer.from(
@@ -36,63 +33,22 @@ const imageMime = Buffer.from("image/png").toBase64();
 const manifestMime = Buffer.from(MANIFEST_MIME).toBase64();
 const textMime = Buffer.from("text/plain").toBase64();
 
-function tiffRaster(littleEndian: boolean): Buffer {
-	const pixelOffset = 8 + 2 + 9 * 12 + 4;
-	const bytes = Buffer.alloc(pixelOffset + 2);
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	bytes.write(littleEndian ? "II" : "MM");
-	view.setUint16(2, 42, littleEndian);
-	view.setUint32(4, 8, littleEndian);
-	const tags = [
-		[256, 4, 2], // Width
-		[257, 4, 1], // Height
-		[258, 3, 8], // Bits per sample
-		[259, 3, 1], // No compression
-		[262, 3, 1], // Black is zero
-		[273, 4, pixelOffset], // Strip offset
-		[277, 3, 1], // Samples per pixel
-		[278, 4, 1], // Rows per strip
-		[279, 4, 2], // Strip byte count
-	] as const;
-	view.setUint16(8, tags.length, littleEndian);
-	for (const [index, [tag, type, value]] of tags.entries()) {
-		const offset = 10 + index * 12;
-		view.setUint16(offset, tag, littleEndian);
-		view.setUint16(offset + 2, type, littleEndian);
-		view.setUint32(offset + 4, 1, littleEndian);
-		if (type === 3) view.setUint16(offset + 8, value, littleEndian);
-		else view.setUint32(offset + 8, value, littleEndian);
-	}
-	bytes.set([0, 255], pixelOffset);
-	return bytes;
-}
-
 function packet(metadata: string, payload?: string): string {
 	return `\x1b]5522;${metadata}${payload === undefined ? "" : `;${payload}`}\x1b\\`;
 }
 
-function observeTerminal(terminal: VirtualTerminal): string[] {
-	const writes: string[] = [];
-	const write = terminal.write.bind(terminal);
-	vi.spyOn(terminal, "write").mockImplementation(data => {
-		writes.push(data);
-		write(data);
-	});
-	return writes;
-}
-
-function startVerifiedPaste(terminal: VirtualTerminal, writes: string[], mimeType = "image/png"): string {
-	terminal.sendInput(packet("type=read:status=OK:pw=cGFzdGU="));
-	terminal.sendInput(packet(`type=read:status=DATA:mime=${manifestMime}`));
-	terminal.sendInput(packet(`type=read:status=DATA:mime=${Buffer.from(mimeType).toBase64()}`));
-	terminal.sendInput(packet("type=read:status=DONE"));
+function startVerifiedPaste(terminal: ModeTerminal, writes: string[], mimeType = "image/png"): string {
+	terminal.feed(packet("type=read:status=OK:pw=cGFzdGU="));
+	terminal.feed(packet(`type=read:status=DATA:mime=${manifestMime}`));
+	terminal.feed(packet(`type=read:status=DATA:mime=${Buffer.from(mimeType).toBase64()}`));
+	terminal.feed(packet("type=read:status=DONE"));
 	const request = writes.findLast(data => data.startsWith("\x1b]5522;type=read"));
 	const id = request?.match(/:id=([^:;\x07\x1b]+)/)?.[1];
 	if (!id) throw new Error("The receiver did not request a verified image.");
 	return id;
 }
 
-function finishVerifiedPaste(terminal: VirtualTerminal, id: string, bytes: Buffer = PNG, mimeType = "image/png"): void {
+function finishVerifiedPaste(terminal: ModeTerminal, id: string, bytes: Buffer = PNG, mimeType = "image/png"): void {
 	const manifest = {
 		version: 1,
 		mime: mimeType,
@@ -100,30 +56,28 @@ function finishVerifiedPaste(terminal: VirtualTerminal, id: string, bytes: Buffe
 		sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
 		remaining_ms: 10_000,
 	};
-	terminal.sendInput(packet(`type=read:status=OK:id=${id}`));
-	terminal.sendInput(
+	terminal.feed(packet(`type=read:status=OK:id=${id}`));
+	terminal.feed(
 		packet(`type=read:status=DATA:id=${id}:mime=${manifestMime}`, Buffer.from(JSON.stringify(manifest)).toBase64()),
 	);
-	terminal.sendInput(
-		packet(`type=read:status=DATA:id=${id}:mime=${Buffer.from(mimeType).toBase64()}`, bytes.toBase64()),
-	);
-	terminal.sendInput(packet(`type=read:status=DONE:id=${id}`));
+	terminal.feed(packet(`type=read:status=DATA:id=${id}:mime=${Buffer.from(mimeType).toBase64()}`, bytes.toBase64()));
+	terminal.feed(packet(`type=read:status=DONE:id=${id}`));
 }
 
-function pasteText(terminal: VirtualTerminal, text: string): void {
-	terminal.sendInput(packet("type=read:status=OK:pw=cGFzdGU="));
-	terminal.sendInput(packet(`type=read:status=DATA:mime=${textMime}`));
-	terminal.sendInput(packet("type=read:status=DONE"));
-	terminal.sendInput(packet("type=read:status=OK"));
-	terminal.sendInput(packet(`type=read:status=DATA:mime=${textMime}`, Buffer.from(text).toBase64()));
-	terminal.sendInput(packet("type=read:status=DONE"));
+function pasteText(terminal: ModeTerminal, text: string): void {
+	terminal.feed(packet("type=read:status=OK:pw=cGFzdGU="));
+	terminal.feed(packet(`type=read:status=DATA:mime=${textMime}`));
+	terminal.feed(packet("type=read:status=DONE"));
+	terminal.feed(packet("type=read:status=OK"));
+	terminal.feed(packet(`type=read:status=DATA:mime=${textMime}`, Buffer.from(text).toBase64()));
+	terminal.feed(packet("type=read:status=DONE"));
 }
 
 type PreparationStage = "validation" | "normalization" | "resize" | "storage" | "links" | "dimensions";
 
 let settingsState: SettingsTestState | undefined;
 let tempDir: TempDir;
-const cleanups: Array<() => void> = [];
+const cleanups: Array<() => Promise<void>> = [];
 
 beforeAll(() => initTheme());
 beforeEach(async () => {
@@ -131,31 +85,31 @@ beforeEach(async () => {
 	tempDir = TempDir.createSync(path.join(os.tmpdir(), "omp-verified-image-"));
 	setAgentDir(tempDir.path());
 	await Settings.init({ inMemory: true, cwd: tempDir.path() });
-	cfgImagesAutoResize.set(settings, false);
+	cfgImagesNoAutoResize.set(settings, true);
 });
-afterEach(() => {
-	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	restoreSettingsTestState(settingsState);
 	settingsState = undefined;
 	tempDir.removeSync();
 });
 
-function createHarness() {
-	const terminal = new VirtualTerminal(80, 24);
-	const writes = observeTerminal(terminal);
-	const ui = new TUI(terminal);
-	vi.spyOn(ui, "requestRender").mockImplementation(() => {});
-	const editor = new CustomEditor(getEditorTheme());
+async function createHarness() {
+	const terminal = createModeTerminal();
+	await terminal.start();
+	const writes = terminal.memory.output;
+	const { shell, composer: editor } = terminal.frame;
 	editor.setText("draft ");
 	const sessionManager = SessionManager.create(tempDir.path(), path.join(tempDir.path(), "sessions"));
 	const sessionChanges = new Set<() => void>();
 	const state = { transitioning: false };
 	const ctx = createInteractiveModeContext({
-		ui,
-		editor,
+		shell,
+		composer: editor,
+		interceptInput: handler => shell.interceptInput(handler),
+		addGlobalKeyHandler: handler => shell.addGlobalKeyHandler(handler),
 		sessionManager,
 		keybindings: KeybindingsManager.inMemory(),
-		dictationSpaceHold: () => ({ enabled: () => false, onStart: () => {}, onEnd: () => {} }),
 		session: {
 			get isSessionTransitioning() {
 				return state.transitioning;
@@ -172,17 +126,21 @@ function createHarness() {
 		readText: async () => "",
 	});
 	controller.setupKeyHandlers();
-	ui.setFocus(editor);
-	ui.start();
-	cleanups.push(() => {
-		controller.disposeEnhancedPaste();
-		ui.stop();
+	const removeTerminal = shell.onTerminalState(started => {
+		if (started) controller.enableEnhancedPaste();
+		else controller.disableEnhancedPaste();
 	});
-	return { terminal, writes, ui, editor, sessionManager, sessionChanges, state, ctx, controller };
+	cleanups.push(async () => {
+		removeTerminal();
+		controller.disposeEnhancedPaste();
+		await shell.stop();
+		terminal.dispose();
+	});
+	return { terminal, writes, shell, editor, sessionManager, sessionChanges, state, ctx, controller };
 }
 
 async function expectOriginalImageFiles(
-	h: { editor: CustomEditor; sessionManager: SessionManager },
+	h: { editor: Composer; sessionManager: SessionManager },
 	index: number,
 	bytes: Buffer,
 ): Promise<void> {
@@ -197,7 +155,7 @@ async function expectOriginalImageFiles(
 	expect(await Bun.file(savedPath).bytes()).toEqual(new Uint8Array(bytes));
 	const link = h.editor.pendingImageLinks[index]!;
 	expect(link).toBeDefined();
-	expect(h.editor.imageLinks?.[index]).toBe(link);
+	expect(h.editor.imageLink(h.editor.chips()[index]!)).toBe(link);
 	expect(await Bun.file(link).bytes()).toEqual(new Uint8Array(bytes));
 }
 
@@ -238,7 +196,7 @@ function deferPreparation(stage: PreparationStage) {
 			return result;
 		});
 	} else if (stage === "resize") {
-		cfgImagesAutoResize.set(settings, true);
+		cfgImagesNoAutoResize.set(settings, false);
 		const resize = imageResize.resizeImage;
 		vi.spyOn(imageResize, "resizeImage").mockImplementation(async (image, options) => {
 			resizing = true;
@@ -259,10 +217,9 @@ function deferPreparation(stage: PreparationStage) {
 			return result;
 		});
 	} else if (stage === "links") {
-		vi.spyOn(InternalUrlRouter.instance(), "locateSync").mockReturnValue(undefined);
-		const materialize = imageReferences.materializeImageReferenceLinks;
-		vi.spyOn(imageReferences, "materializeImageReferenceLinks").mockImplementation(async (images, putBlob) => {
-			const result = await materialize(images, putBlob);
+		const materialize = uiHelpers.materializeImageChipLinks;
+		vi.spyOn(uiHelpers, "materializeImageChipLinks").mockImplementation(async (images, manager) => {
+			const result = await materialize(images, manager);
 			await pause();
 			return result;
 		});
@@ -280,19 +237,19 @@ function deferPreparation(stage: PreparationStage) {
 	};
 }
 
-function expectUntouched(editor: CustomEditor): void {
+function expectUntouched(editor: Composer): void {
 	expect(editor.pendingImages).toEqual([]);
 	expect(editor.pendingImageLinks).toEqual([]);
-	expect(editor.imageLinks).toBeUndefined();
-	expect(editor.getText()).toBe("draft ");
-	expect(editor.getExpandedText()).toBe("draft ");
-	expect(editor.composerChips()).toEqual([]);
+	expect(editor.chipRanges()).toEqual([]);
+	expect(editor.text()).toBe("draft ");
+	expect(editor.expandedText()).toBe("draft ");
+	expect(editor.chips()).toEqual([]);
 }
 
-function expectNoImageAtom(editor: CustomEditor): void {
-	const label = chipLabel("image", 1);
+function expectNoImageAtom(editor: Composer): void {
+	const label = "[Image #1]";
 	editor.insertText(label);
-	expect(editor.getExpandedText()).toBe(`draft ${label}`);
+	expect(editor.expandedText()).toBe(`draft ${label}`);
 }
 
 describe("InputController enhanced-paste editor commit", () => {
@@ -309,11 +266,13 @@ describe("InputController enhanced-paste editor commit", () => {
 		[tiffRaster(true).subarray(0, -2), "image/tiff"],
 	] as const) {
 		it(`refuses invalid ${mimeType} data (${bytes.length} bytes) and accepts the next valid image`, async () => {
-			const h = createHarness();
+			const h = await createHarness();
 			const outcome = Promise.withResolvers<void>();
 			vi.spyOn(h.ctx, "showStatus").mockImplementation(() => outcome.resolve());
-			vi.spyOn(h.ui, "requestRender").mockImplementation(() => {
-				if (h.editor.pendingImages.length) outcome.resolve();
+			const attach = h.editor.attachImage.bind(h.editor);
+			vi.spyOn(h.editor, "attachImage").mockImplementation((image, options) => {
+				attach(image, options);
+				outcome.resolve();
 			});
 			finishVerifiedPaste(h.terminal, startVerifiedPaste(h.terminal, h.writes, mimeType), bytes, mimeType);
 			await outcome.promise;
@@ -325,12 +284,12 @@ describe("InputController enhanced-paste editor commit", () => {
 			await held.entered;
 			await held.finish();
 			expect(h.editor.pendingImages.map(image => image.data)).toEqual([PNG.toBase64()]);
-			expect(h.editor.getExpandedText()).toBe("draft [Image #1, 1x1] ");
+			expect(h.editor.chips().map(atom => atom.data)).toMatchObject([{ type: "image", n: 1, dims: { w: 1, h: 1 } }]);
 		});
 	}
 
 	it("shows the TIFF decoder cause without attaching an unsupported compression stream", async () => {
-		const h = createHarness();
+		const h = await createHarness();
 		const bytes = tiffRaster(true);
 		// Replace the Compression tag value with an unknown method.
 		bytes.writeUInt16LE(0xffff, 10 + 3 * 12 + 8);
@@ -346,7 +305,7 @@ describe("InputController enhanced-paste editor commit", () => {
 
 	for (const stage of ["validation", "normalization", "resize", "storage", "links", "dimensions"] as const) {
 		it(`rejects expiry across awaited ${stage} without changing the draft`, async () => {
-			const h = createHarness();
+			const h = await createHarness();
 			let now = 1_000;
 			vi.spyOn(performance, "now").mockImplementation(() => now);
 			const held = deferPreparation(stage);
@@ -365,13 +324,13 @@ describe("InputController enhanced-paste editor commit", () => {
 
 	for (const change of ["editor", "view Session", "Session identity"] as const) {
 		it(`rejects a ${change} change before DONE`, async () => {
-			const h = createHarness();
+			const h = await createHarness();
 			const id = startVerifiedPaste(h.terminal, h.writes);
-			const replacement = new CustomEditor(getEditorTheme());
+			const replacement = new Composer();
 			replacement.setText("draft ");
 			if (change === "editor") {
-				h.ctx.editor = replacement;
-				h.ui.setFocus(replacement);
+				Object.defineProperty(h.ctx, "composer", { value: replacement, configurable: true });
+				h.shell.focus(replacement.field);
 			} else if (change === "view Session") {
 				Object.defineProperty(h.ctx, "viewSession", { value: createInteractiveModeContext().session });
 			} else {
@@ -397,14 +356,14 @@ describe("InputController enhanced-paste editor commit", () => {
 		"view Session",
 	] as const) {
 		it(`rejects a ${change} change during dimension preparation`, async () => {
-			const h = createHarness();
+			const h = await createHarness();
 			const held = deferPreparation("dimensions");
 			finishVerifiedPaste(h.terminal, startVerifiedPaste(h.terminal, h.writes));
 			await held.entered;
 			expectUntouched(h.editor);
-			let replacement: CustomEditor | undefined;
+			let replacement: Composer | undefined;
 			if (change === "stop") {
-				h.ui.stop();
+				await h.shell.stop();
 			} else if (change === "Session") {
 				// Even a switch back to the original identity must not revive its canceled work.
 				for (const callback of h.sessionChanges) callback();
@@ -413,12 +372,12 @@ describe("InputController enhanced-paste editor commit", () => {
 			} else if (change === "transition") {
 				h.state.transitioning = true;
 			} else if (change === "focus") {
-				h.ui.setFocus(new Input());
+				h.shell.focus(new Composer().field);
 			} else if (change === "editor") {
-				replacement = new CustomEditor(getEditorTheme());
+				replacement = new Composer();
 				replacement.setText("draft ");
-				h.ctx.editor = replacement;
-				h.ui.setFocus(replacement);
+				Object.defineProperty(h.ctx, "composer", { value: replacement, configurable: true });
+				h.shell.focus(replacement.field);
 			} else {
 				Object.defineProperty(h.ctx, "viewSession", { value: createInteractiveModeContext().session });
 			}
@@ -431,7 +390,7 @@ describe("InputController enhanced-paste editor commit", () => {
 	}
 
 	it("never inserts into a temporary replacement editor after the original editor regains focus", async () => {
-		const h = createHarness();
+		const h = await createHarness();
 		const normalize = imageLoading.ensureSupportedImageInput;
 		const normalized = Promise.withResolvers<void>();
 		const releaseNormalize = Promise.withResolvers<void>();
@@ -443,33 +402,33 @@ describe("InputController enhanced-paste editor commit", () => {
 		});
 		finishVerifiedPaste(h.terminal, startVerifiedPaste(h.terminal, h.writes));
 		await normalized.promise;
-		const replacement = new CustomEditor(getEditorTheme());
+		const replacement = new Composer();
 		replacement.setText("draft ");
-		h.ctx.editor = replacement;
-		h.ui.setFocus(replacement);
+		Object.defineProperty(h.ctx, "composer", { value: replacement, configurable: true });
+		h.shell.focus(replacement.field);
 		const held = deferPreparation("dimensions");
 		releaseNormalize.resolve();
 		await held.entered;
-		h.ctx.editor = h.editor;
-		h.ui.setFocus(h.editor);
+		Object.defineProperty(h.ctx, "composer", { value: h.editor });
+		h.shell.focus(h.editor.field);
 		await held.finish();
-		expect(h.editor.getExpandedText()).toBe("draft [Image #1, 1x1] ");
+		expect(h.editor.chips().map(atom => atom.data)).toMatchObject([{ type: "image", n: 1, dims: { w: 1, h: 1 } }]);
 		expect(h.editor.pendingImages).toHaveLength(1);
 		expectUntouched(replacement);
 		expectNoImageAtom(replacement);
 	});
 
 	it("commits a complete image once with its file link and matching atom", async () => {
-		const h = createHarness();
+		const h = await createHarness();
 		const held = deferPreparation("dimensions");
 		const id = startVerifiedPaste(h.terminal, h.writes);
 		finishVerifiedPaste(h.terminal, id);
 		await held.entered;
 		expectUntouched(h.editor);
 		await held.finish();
-		h.terminal.sendInput(packet(`type=read:status=DONE:id=${id}`));
+		h.terminal.feed(packet(`type=read:status=DONE:id=${id}`));
 		expect(h.editor.pendingImages).toHaveLength(1);
-		expect(h.editor.getExpandedText()).toBe("draft [Image #1, 1x1] ");
+		expect(h.editor.chips().map(atom => atom.data)).toMatchObject([{ type: "image", n: 1, dims: { w: 1, h: 1 } }]);
 		expect(await imageLoading.imageDecodeFailureReason(h.editor.pendingImages[0]!, true)).toBeNull();
 		await expectOriginalImageFiles(h, 0, PNG);
 	});
@@ -477,18 +436,20 @@ describe("InputController enhanced-paste editor commit", () => {
 	for (const littleEndian of [true, false]) {
 		it(`handles verified ${littleEndian ? "little" : "big"}-endian TIFF without changing its source bytes`, async () => {
 			const bytes = tiffRaster(littleEndian);
-			const h = createHarness();
+			const h = await createHarness();
 			const outcome = Promise.withResolvers<void>();
 			vi.spyOn(h.ctx, "showStatus").mockImplementation(() => outcome.resolve());
-			vi.spyOn(h.ui, "requestRender").mockImplementation(() => {
-				if (h.editor.pendingImages.length) outcome.resolve();
+			const attach = h.editor.attachImage.bind(h.editor);
+			vi.spyOn(h.editor, "attachImage").mockImplementation((image, options) => {
+				attach(image, options);
+				outcome.resolve();
 			});
 			const id = startVerifiedPaste(h.terminal, h.writes, "image/tiff");
 			finishVerifiedPaste(h.terminal, id, bytes, "image/tiff");
 			await outcome.promise;
 			expect(h.ctx.showStatus).not.toHaveBeenCalled();
 			expect(h.editor.pendingImages).toHaveLength(1);
-			expect(h.editor.getExpandedText()).toBe("draft [Image #1, 2x1] ");
+			expect(h.editor.chips().map(atom => atom.data)).toMatchObject([{ type: "image", n: 1, dims: { w: 2, h: 1 } }]);
 			const image = h.editor.pendingImages[0]!;
 			expect(image.mimeType).toBe("image/png");
 			expect(Buffer.from(image.data, "base64").subarray(0, 8)).toEqual(PNG.subarray(0, 8));
@@ -498,24 +459,24 @@ describe("InputController enhanced-paste editor commit", () => {
 	}
 
 	it("keeps legacy image attachment on the same preparation path", async () => {
-		const h = createHarness();
+		const h = await createHarness();
 		const held = deferPreparation("dimensions");
-		h.terminal.sendInput(packet("type=read:status=OK:pw=cGFzdGU="));
-		h.terminal.sendInput(packet(`type=read:status=DATA:mime=${imageMime}`));
-		h.terminal.sendInput(packet("type=read:status=DONE"));
-		h.terminal.sendInput(packet("type=read:status=OK"));
-		h.terminal.sendInput(packet(`type=read:status=DATA:mime=${imageMime}`, PNG.toBase64()));
-		h.terminal.sendInput(packet("type=read:status=DONE"));
+		h.terminal.feed(packet("type=read:status=OK:pw=cGFzdGU="));
+		h.terminal.feed(packet(`type=read:status=DATA:mime=${imageMime}`));
+		h.terminal.feed(packet("type=read:status=DONE"));
+		h.terminal.feed(packet("type=read:status=OK"));
+		h.terminal.feed(packet(`type=read:status=DATA:mime=${imageMime}`, PNG.toBase64()));
+		h.terminal.feed(packet("type=read:status=DONE"));
 		await held.entered;
-		expectUntouched(h.editor);
+		expect(h.editor.chips()).toHaveLength(1);
 		await held.finish();
 		expect(h.editor.pendingImages).toHaveLength(1);
-		expect(h.editor.getExpandedText()).toBe("draft [Image #1, 1x1] ");
+		expect(h.editor.chips().map(atom => atom.data)).toMatchObject([{ type: "image", n: 1, dims: { w: 1, h: 1 } }]);
 		await expectOriginalImageFiles(h, 0, PNG);
 	});
 
 	it("numbers a later local image before a verified image whose dimensions are pending", async () => {
-		const h = createHarness();
+		const h = await createHarness();
 		const localPath = path.join(tempDir.path(), "local.png");
 		await Bun.write(localPath, PNG);
 		const held = deferPreparation("dimensions");
@@ -523,56 +484,60 @@ describe("InputController enhanced-paste editor commit", () => {
 		await held.entered;
 		expectUntouched(h.editor);
 		await h.controller.handleImagePathPaste(localPath);
-		expect(h.editor.getExpandedText()).toBe("draft [Image #1, 1x1] ");
+		expect(h.editor.chips().map(atom => atom.data)).toMatchObject([{ type: "image", n: 1, dims: { w: 1, h: 1 } }]);
 		await held.finish();
-		expect(h.editor.getExpandedText()).toBe("draft [Image #1, 1x1] [Image #2, 1x1] ");
+		expect(h.editor.chips().map(atom => atom.data)).toMatchObject([
+			{ type: "image", n: 1, dims: { w: 1, h: 1 } },
+			{ type: "image", n: 2, dims: { w: 1, h: 1 } },
+		]);
 		expect(imageAttachmentSource(h.editor.pendingImages[0]!)).toEqual({ path: localPath, kind: "image" });
 		await expectOriginalImageFiles(h, 0, PNG);
 		await expectOriginalImageFiles(h, 1, PNG);
 		expect(h.editor.pendingImageLinks[0]).toBe(localPath);
-		expect(h.editor.imageLinks).toEqual(h.editor.pendingImageLinks);
+		expect(h.editor.chips().map(atom => h.editor.imageLink(atom))).toEqual(h.editor.pendingImageLinks);
 	});
 
 	it("does not revive pending work or duplicate the receiver after stop and restart", async () => {
-		const h = createHarness();
+		const h = await createHarness();
 		const held = deferPreparation("dimensions");
 		finishVerifiedPaste(h.terminal, startVerifiedPaste(h.terminal, h.writes));
 		await held.entered;
-		h.ui.stop();
-		h.ui.start();
+		await h.shell.stop();
+		await h.terminal.start();
 		h.controller.setupKeyHandlers();
 		await held.finish();
 		expectUntouched(h.editor);
 		const committed = Promise.withResolvers<void>();
-		const insertAtom = h.editor.insertAtom.bind(h.editor);
-		vi.spyOn(h.editor, "insertAtom").mockImplementation((label, expansion) => {
-			insertAtom(label, expansion);
+		const attach = h.editor.attachImage.bind(h.editor);
+		vi.spyOn(h.editor, "attachImage").mockImplementation((image, options) => {
+			attach(image, options);
 			committed.resolve();
 		});
 		finishVerifiedPaste(h.terminal, startVerifiedPaste(h.terminal, h.writes));
 		await committed.promise;
-		expect(h.editor.getExpandedText()).toBe("draft [Image #1, 1x1] ");
+		expect(h.editor.chips().map(atom => atom.data)).toMatchObject([{ type: "image", n: 1, dims: { w: 1, h: 1 } }]);
 		expect(h.editor.pendingImages).toHaveLength(1);
 		expect(h.writes.filter(data => data.startsWith("\x1b]5522;type=read"))).toHaveLength(2);
 	});
 
-	it("routes legacy text to the actual focused prompt and keeps editor fallback", () => {
-		const h = createHarness();
-		const prompt = new Input();
-		h.ui.setFocus(prompt);
+	it("routes legacy text to the actual focused prompt and keeps editor fallback", async () => {
+		const h = await createHarness();
+		const prompt = new Composer();
+		const dialog = h.shell.overlays.show(() => prompt.node, { focus: () => prompt.field });
 		pasteText(h.terminal, "synthetic-key");
-		expect(prompt.getValue()).toBe("synthetic-key");
+		expect(prompt.text()).toBe("synthetic-key");
 		expectUntouched(h.editor);
-		h.ui.setFocus(h.editor);
+		dialog.close();
+		h.shell.focus(h.editor.field);
 		pasteText(h.terminal, "body");
-		expect(h.editor.getExpandedText()).toBe("draft body");
-		h.ui.setFocus({ render: () => [], invalidate: () => {} });
+		expect(h.editor.expandedText()).toBe("draft body");
+		h.shell.focus(h.editor.node);
 		pasteText(h.terminal, " fallback");
-		expect(h.editor.getExpandedText()).toBe("draft body fallback");
+		expect(h.editor.expandedText()).toBe("draft body fallback");
 	});
 
 	it("retains the local bracketed-paste promise through dimension preparation and trailing Enter", async () => {
-		const h = createHarness();
+		const h = await createHarness();
 		const localPath = path.join(tempDir.path(), "bracketed.png");
 		await Bun.write(localPath, PNG);
 		// File loading also probes dimensions. Hold only the final insertion probe.
@@ -588,24 +553,24 @@ describe("InputController enhanced-paste editor commit", () => {
 		const submitted = Promise.withResolvers<string>();
 		const submit = vi.fn((text: string) => submitted.resolve(text));
 		h.editor.onSubmit = submit;
-		h.terminal.sendInput(`\x1b[200~${localPath}\x1b[201~\r`);
+		h.terminal.feed(`\x1b[200~${localPath}\x1b[201~\r`);
 		await normalized.promise;
 		const held = deferPreparation("dimensions");
 		releaseNormalize.resolve();
 		await held.entered;
 		expect(submit).not.toHaveBeenCalled();
-		expectUntouched(h.editor);
+		expect(h.editor.chips()).toHaveLength(1);
 		await held.finish();
-		expect(await submitted.promise).toBe("draft [Image #1, 1x1]");
+		expect(await submitted.promise).toMatch(/^draft <IMG id="1" .*size="1x1".*\/> $/);
 		expect(submit).toHaveBeenCalledTimes(1);
 	});
 
 	for (const change of ["editor", "view Session"] as const) {
 		it(`cancels receipt across a real ${change} switch away and back`, async () => {
-			const main = await createTestSession({ settingsOverrides: { "images.autoResize": false } });
-			const sub = await createTestSession({ settingsOverrides: { "images.autoResize": false } });
-			const terminal = new VirtualTerminal(80, 24);
-			const writes = observeTerminal(terminal);
+			const main = await createTestSession({ settingsOverrides: { "images.noAutoResize": true } });
+			const sub = await createTestSession({ settingsOverrides: { "images.noAutoResize": true } });
+			const terminal = createModeTerminal();
+			const writes = terminal.memory.output;
 			const mode = new InteractiveMode(
 				main.session,
 				"test",
@@ -613,8 +578,7 @@ describe("InputController enhanced-paste editor commit", () => {
 				undefined,
 				undefined,
 				undefined,
-				undefined,
-				new Composer({ terminal }),
+				terminal.frame,
 			);
 			const registry = AgentRegistry.global();
 			const ref = registry.register({
@@ -625,16 +589,13 @@ describe("InputController enhanced-paste editor commit", () => {
 				status: "idle",
 			});
 			vi.spyOn(mode, "refreshSlashCommandState").mockResolvedValue();
-			vi.spyOn(mode.ui, "requestRender").mockImplementation(() => {});
 			try {
-				mode.setEditorComponent(undefined);
-				const original = mode.editor;
+				await mode.init({ suppressWelcomeIntro: true });
+				const original = mode.composer;
 				original.setText("draft ");
-				mode.ui.start();
 				const stale = startVerifiedPaste(terminal, writes);
 				if (change === "editor") {
-					mode.setEditorComponent(undefined);
-					mode.setEditorComponent(() => original);
+					mode.showEditorAreaDialog(() => new Composer().node).close();
 				} else {
 					await mode.focusAgentSession(ref.id);
 					await mode.unfocusSession();
@@ -648,10 +609,11 @@ describe("InputController enhanced-paste editor commit", () => {
 				expectUntouched(original);
 				await held.finish();
 				expect(original.pendingImages).toHaveLength(1);
-				expect(original.getExpandedText()).toBe("draft [Image #1, 1x1] ");
+				expect(original.chips()[0]?.data).toMatchObject({ type: "image", n: 1, dims: { w: 1, h: 1 } });
 			} finally {
 				mode.stop();
-				mode.ui.stop();
+				await mode.shell.stop();
+				terminal.dispose();
 				registry.unregister(ref.id, ref);
 				await sub.cleanup();
 				await main.cleanup();
@@ -659,11 +621,11 @@ describe("InputController enhanced-paste editor commit", () => {
 		});
 	}
 
-	it("disposes the receiver when InteractiveMode stops without owning the started TUI", async () => {
-		const testSession = await createTestSession({ settingsOverrides: { "images.autoResize": false } });
-		const terminal = new VirtualTerminal(80, 24);
-		const writes = observeTerminal(terminal);
-		const composer = new Composer({ terminal });
+	it("disposes the receiver when InteractiveMode stops on a prestarted shell", async () => {
+		const testSession = await createTestSession({ settingsOverrides: { "images.noAutoResize": true } });
+		const terminal = createModeTerminal();
+		const writes = terminal.memory.output;
+		await terminal.start();
 		const mode = new InteractiveMode(
 			testSession.session,
 			"test",
@@ -671,41 +633,32 @@ describe("InputController enhanced-paste editor commit", () => {
 			undefined,
 			undefined,
 			undefined,
-			undefined,
-			composer,
+			terminal.frame,
 		);
 		vi.spyOn(mode, "refreshSlashCommandState").mockResolvedValue();
-		vi.spyOn(mode.ui, "requestRender").mockImplementation(() => {});
 		try {
-			mode.setEditorComponent(undefined);
-			mode.editor.setText("draft ");
-			mode.ui.start();
+			await mode.init({ suppressWelcomeIntro: true });
+			mode.composer.setText("draft ");
 			const held = deferPreparation("dimensions");
 			finishVerifiedPaste(terminal, startVerifiedPaste(terminal, writes));
 			await held.entered;
 			mode.stop();
 			await held.finish();
-			expectUntouched(mode.editor);
+			expectUntouched(mode.composer);
 			const readCount = writes.filter(data => data.startsWith("\x1b]5522;type=read")).length;
-			const unownedPackets: string[] = [];
-			const unsubscribe = mode.ui.addInputListener(data => {
-				unownedPackets.push(data);
-				return { consume: true };
-			});
 			const listing = packet("type=read:status=OK:pw=cGFzdGU=");
-			terminal.sendInput(listing);
-			expect(unownedPackets).toEqual([listing]);
+			mode.shell.input({ type: "osc", raw: listing });
 			expect(writes.filter(data => data.startsWith("\x1b]5522;type=read"))).toHaveLength(readCount);
 			const disableCount = writes.filter(data => data === "\x1b[?5522l").length;
-			mode.ui.stop();
+			await mode.shell.stop();
 			expect(writes.filter(data => data === "\x1b[?5522l")).toHaveLength(disableCount);
 			const enableCount = writes.filter(data => data === "\x1b[?5522h").length;
-			mode.ui.start();
+			await terminal.start();
 			expect(writes.filter(data => data === "\x1b[?5522h")).toHaveLength(enableCount);
-			unsubscribe();
 		} finally {
 			mode.stop();
-			mode.ui.stop();
+			await mode.shell.stop();
+			terminal.dispose();
 			await testSession.cleanup();
 		}
 	});

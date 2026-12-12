@@ -6,11 +6,10 @@
  * the supplied preferred/current model (added unconditionally) and the
  * largest-context catalog fallback (a raw scan over every available model).
  *
- * These tests exercise the seam directly with a minimal stub host -- the
- * method reads `host.settings` and fits each row through
- * `host.modelRegistry.fitContextWindow`; these rows have no extended window,
- * so an identity fit stands in for the registry. See `compaction-cyber-dispatch.test.ts` for the
- * full-session tests proving the fix also reaches the actual network request.
+ * These tests supply the active model for the offline provider check and
+ * an empty branch for the promotion replay check. The registry can return
+ * each model unchanged because none has an extended window.
+ * `compaction-cyber-dispatch.test.ts` checks the actual network request.
  *
  * Per T057 (specs/001-cyber-mode/tasks.md), FR-006, FR-013, FR-030, FR-031.
  */
@@ -59,9 +58,13 @@ function withProtection(cyberModels: Model<Api>[], catalogForResolution: Model<A
 	return settings;
 }
 
-function maintenanceFor(settings: Settings): SessionMaintenance {
+function maintenanceFor(settings: Settings, current?: Model<Api>): SessionMaintenance {
 	const modelRegistry = { fitContextWindow: (model: Model<Api>) => model };
-	return new SessionMaintenance({ settings, modelRegistry } as unknown as SessionMaintenanceHost);
+	return new SessionMaintenance({
+		settings,
+		modelRegistry,
+		model: () => current,
+	} as unknown as SessionMaintenanceHost);
 }
 
 describe("resolveCompactionModelCandidates honors cyber mode protection", () => {
@@ -70,7 +73,7 @@ describe("resolveCompactionModelCandidates honors cyber mode protection", () => 
 		const smallAllowed = makeModel("anthropic", "small-allowed", 100_000);
 		const availableModels = [currentExcluded, smallAllowed];
 		const settings = withProtection([smallAllowed], availableModels);
-		const maintenance = maintenanceFor(settings);
+		const maintenance = maintenanceFor(settings, currentExcluded);
 
 		const candidates = maintenance.resolveCompactionModelCandidates(currentExcluded, availableModels);
 
@@ -127,7 +130,7 @@ describe("resolveCompactionModelCandidates honors cyber mode protection", () => 
 		const settings = withProtection([configuredTargetAllowed, currentAllowed, roleAllowed], availableModels);
 		settings.setModelRole("smol", `${excludedFiller.provider}/${excludedFiller.id}`);
 		settings.setModelRole("slow", `${roleAllowed.provider}/${roleAllowed.id}`);
-		const maintenance = maintenanceFor(settings);
+		const maintenance = maintenanceFor(settings, currentAllowed);
 
 		const candidates = maintenance.resolveCompactionModelCandidates(currentAllowed, availableModels);
 
@@ -139,7 +142,7 @@ describe("resolveCompactionModelCandidates honors cyber mode protection", () => 
 		const catalogPick = makeModel("anthropic", "catalog-pick", 100_000);
 		const availableModels = [current, catalogPick];
 		const settings = Settings.isolated({});
-		const maintenance = maintenanceFor(settings);
+		const maintenance = maintenanceFor(settings, current);
 
 		const candidates = maintenance.resolveCompactionModelCandidates(current, availableModels);
 
@@ -157,7 +160,7 @@ describe("resolveCompactionModelCandidates honors cyber mode protection", () => 
 		// enable at all), yet this particular compaction call still finds
 		// nothing it may use.
 		const settings = withProtection([elsewhereAllowed], [currentExcluded, otherExcluded, elsewhereAllowed]);
-		const maintenance = maintenanceFor(settings);
+		const maintenance = maintenanceFor(settings, currentExcluded);
 
 		const candidates = maintenance.resolveCompactionModelCandidates(currentExcluded, [
 			currentExcluded,
@@ -178,6 +181,7 @@ describe("resolveContextPromotionTarget honors cyber mode protection", () => {
 				fitContextWindow: (model: Model<Api>) => model,
 			},
 			sessionId: () => "cyber-promotion-session",
+			sessionManager: { getBranch: () => [] },
 		} as unknown as SessionMaintenanceHost);
 	}
 

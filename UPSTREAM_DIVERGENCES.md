@@ -3,15 +3,16 @@
 This file records behavior that this fork intentionally keeps different from `can1357/oh-my-pi`.
 It is not a changelog. Each entry describes a current decision that upstream merges must preserve or retire explicitly.
 
-**Reviewed against:** `v18.15.0` on 2026-11-01.
+**Reviewed against:** `v19.5.1` on 2026-12-13.
 
-**Verification:** Source setup, launcher checks, and `omp --smoke-test` passed with Bun 1.4.4.
-The launcher targets this checkout and reports `18.15.0`. `bun check` passes.
-The merge had 90 conflict blocks in 39 files. 55 of them came from upstream's per-call `model` lock (#12229). The user chose to keep the fork's per-call selection, so the lock is removed (see "Per-call subagent model selection"). The other resolutions keep the fork behavior and add the upstream change: job purpose and captions with the expand key, ACP `protocolSessionId` with the debate restore, missing-credential fallback with the cyber and `strict` checks, and `judgment.attemptTimeoutMs`.
-After the merge, two fork behaviors needed fixes. Upstream's snapcompact archive budget called `resolveModelCompactionSettings` and now uses the fork resolver. The `widget` role's built-in `smol` fallback, which upstream's job captions now use, skips models outside the cyber allowlist.
-3153 test files in `agent`, `ai`, `catalog`, `coding-agent`, `natives`, `tui`, and `utils` ran in separate processes. Two files fail, and both fail the same way at the pre-merge commit: `packages/tui/test/sixel-probe.test.ts` (4 probe cases) and `packages/ai/test/auth-storage-api-key-login.test.ts` (`appends a different api-key row`).
-`bun run test:rs` with `PCRE2_SYS_STATIC=1` ran 4826 tests: 4825 passed and 1 failed, and 2 more were skipped. The failure is upstream's `itemize_output_matches_reference`. The host's rsync 3.5.1 writes a 12-character itemize code, and the builtin writes 11. The fork does not change `pi-builtins`. The doctest pass and `cargo test -p brush-core --lib` (80 tests) pass.
-The full `bun run test` plan did not run for this merge.
+**Verification:** Git reported conflicts in 403 paths. Source setup, `bun check`, and `omp --smoke-test` passed with Bun 1.4.4.
+The launcher points to this checkout and reports `19.5.1`. Ghostel followed the working directory both directly and through tmux.
+The fork checks passed. All 265 TypeScript chunks ran, including the chunks after each failure. The separate UI run passed 388 tests.
+One extra upstream spelling test failed at `packages/natives/test/native.test.ts:96`. AppKit did not flag `recu`, so the automatic correction returned `null`.
+The pre-merge checkout did not have this test. A standalone Swift check also found no spelling error.
+`bun run test:rs` passed 8,820 tests with 6 skips. The doctests passed.
+The run used `PCRE2_SYS_STATIC=1`, `PI_ZSH_SRC=/usr/share/zsh/5.9`, and a temporary stock rsync 3.4.1.
+The installed rsync prints a 12-character item code instead of 11. The same mismatch occurred before the merge.
 
 ## Maintenance
 
@@ -217,6 +218,14 @@ The full `bun run test` plan did not run for this merge.
 - **Why:** A site whose bytes changed kept an id `shouldTransmit()` had already marked sent, so the terminal re-drew the earlier image forever. Upstream keys on the placement site and has no content tag.
 - **Key paths:** `packages/tui/src/components/image.ts`, `packages/tui/src/prompt/image-references.ts`, `packages/tui/src/chat/assistant-message.ts`, `packages/tui/src/chat/tool-execution.ts`, `packages/tui/src/chat/bash-execution.ts`, and `packages/tui/src/prompt/attachment-chips.ts`.
 - **Checks:** `packages/tui/test/image-budget.test.ts` (`supersedes a key's id when its content tag changes so the new bytes transmit`, `cancels a superseded id's transmit instead of purging it when the bytes never flushed`).
+
+### Astra catalog
+
+- **Decision:** Keep GPT-6.3 Astra available in the offline catalog and model picker. Keep the Codex client version floor at `0.177.3`.
+- **Why:** An Astra profile must resolve before the provider refreshes its catalog.
+- **Key paths:** `packages/catalog/src/compat/rules/providers/openai-codex.kdl`, `packages/catalog/src/compat/rules/providers/openai.kdl`, and `packages/catalog/src/wire/codex.ts`.
+- **Check:** `omp models ls openai-codex --json --no-extensions` lists `gpt-6.3-astra`.
+- **Retire when:** The release catalog includes Astra and the client version meets the floor.
 
 ### Model profiles
 
@@ -492,12 +501,12 @@ The full `bun run test` plan did not run for this merge.
 
 ### Background job reap before each shell command
 
-- **Decision:** Each simple command in the embedded shell first calls `JobManager::reap()`. It collects a background job only after all of its processes have exited, and the job keeps its exit status for `wait`.
+- **Decision:** Reap completed background jobs inside a shell call. Keep their exit status for `wait`.
 - **Upstream as of `v18.13.2`:** Upstream reaps finished jobs of a persistent shell between calls (`poll_preserving_completed`). It does not reap inside one call, so the fork keeps its per-command reap next to upstream's idle reap.
 - **Upstream as of `v18.14.1`:** Upstream's idle reaper needs the session lock, so it still does not reap inside one call. The fork keeps its per-command reap.
 - **Why:** Inside one bash tool call, a finished `cmd &` child stayed a zombie. `kill -0` succeeds for a zombie, so a `while kill -0 $pid` watcher loop never ended.
-- **Key paths:** `crates/vendor/brush-core/src/jobs.rs` (`reap`), `crates/vendor/brush-core/src/interp.rs`, and `crates/pi-shell/src/shell.rs`.
-- **Check:** `bun run test:rs` (`finished_background_child_is_reaped_but_keeps_wait_status` in `shell.rs`) and `cargo test -p brush-core --lib`, which `test:rs` excludes (`reaped_job_remains_waitable_by_original_pid_and_status`, `reaped_job_direct_wait_returns_original_status`, and `later_pipeline_stage_is_reaped_before_earlier_stage_finishes`).
+- **Upstream as of `v19.5.1`:** `omp-shell` replaces `brush-core`. The persistent shell test checks both reaping and the original wait status.
+- **Check:** `bun run test:rs` (`finished_background_child_is_reaped_but_keeps_wait_status` in `crates/shell/src/shell/tests/session.rs`).
 - **Retire when:** Upstream reaps finished background jobs inside one shell call.
 
 ### Linked-worktree git exclude in the walker
@@ -505,8 +514,8 @@ The full `bun run test` plan did not run for this merge.
 - **Decision:** In a linked worktree or a submodule, the walker reads `info/exclude` from the repository that the `.git` file points to. It follows `gitdir:` and `commondir`, as git does.
 - **Why:** Before, `glob`, `grep`, `fuzzyFind`, and `listWorkspace` ignored the main checkout's `info/exclude` in each linked worktree.
 - **Upstream as of `v18.14.1`:** Upstream split the walker into modules and dropped the `ignore` crate from `pi-natives`. The fork carries the fix in the new `ignore.rs` (`open_exclude`, `open_git_pointer`, `load_ancestor_exclude`).
-- **Key paths:** `crates/pi-walker/src/ignore.rs`.
-- **Check:** `bun run test:rs` (`linked_worktree_uses_main_repo_exclude` in `crates/pi-walker/src/walk/tests.rs`).
+- **Upstream as of `v19.5.1`:** The walker now lives in `crates/xfs`. Upstream also tests linked worktrees and submodules.
+- **Check:** `bun run test:rs` (`linked_worktree_uses_main_repo_exclude` in `crates/xfs/src/walk/tests.rs`).
 - **Retire when:** Upstream's walker reads the common repository's `info/exclude` for linked worktrees.
 
 ### Master mode

@@ -12,7 +12,6 @@ import {
 import { getSessionCompactionBoundaries } from "@oh-my-pi/pi-coding-agent/session/context-usage-runtime";
 import {
 	describeModelCompactionPoint,
-	planModelCompactionPoint,
 	previewModelCompactionPoint,
 	setModelCompactionPoint,
 } from "@oh-my-pi/pi-coding-agent/session/model-compaction-threshold";
@@ -179,15 +178,27 @@ describe("model hub compaction edits", () => {
 		const settings = Settings.isolated({
 			extendedContext: false,
 			"compaction.modelOverrides": { "anthropic/*": { thresholdTokens: 70_000 } },
-			"compaction.modelThresholds": { "anthropic/claude-sonnet-4-5": 50_000 },
 		});
+		cfgCompactionModelThresholds.set(settings, { "anthropic/claude-sonnet-4-5": 50_000 });
 		const tiers = { standard: 200_000, extended: 1_000_000 };
-		expect(planModelCompactionPoint(settings, model, "400k", tiers)).toBeUndefined();
+		expect(() => setModelCompactionPoint(settings, model, "400k", { tiers })).toThrow(
+			"compaction.modelOverrides.anthropic/*",
+		);
 		expect(previewModelCompactionPoint(settings, model, "400k", tiers)).toBeUndefined();
-		expect(planModelCompactionPoint(settings, model, "", tiers)).toMatchObject({
-			reset: true,
-			window: 200_000,
+		expect(previewModelCompactionPoint(settings, model, "", tiers)).toBe("resets: compacts at exactly 70K");
+		expect(setModelCompactionPoint(settings, model, "", { tiers })).toMatchObject({
+			kind: "saved",
+			entry: undefined,
+			described: "reset",
 			trigger: { kind: "fixed", tokens: 70_000 },
+		});
+
+		// A scaled trigger exposes the reset window, which a fixed trigger does not report.
+		cfgCompactionModelOverrides.override(settings, { "anthropic/*": { thresholdPercent: 60 } });
+		expect(previewModelCompactionPoint(settings, model, "", tiers)).toBe("resets: compacts at 120K · 60% of window");
+		expect(setModelCompactionPoint(settings, model, "", { tiers })).toMatchObject({
+			kind: "saved",
+			trigger: { kind: "scaled", tokens: 120_000, scaledFrom: 200_000, fromBase: false },
 		});
 	});
 

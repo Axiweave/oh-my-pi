@@ -2,10 +2,9 @@ import {
 	type ApiKeyResolution,
 	type ApiKeyResolver,
 	createOAuthProvenance,
-	markAfterSiblingWait,
+	refreshReasonFor,
+	resolveAfterRotation,
 } from "@oh-my-pi/pi-ai/auth-retry";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { isUsageLimitOutcome } from "@oh-my-pi/pi-ai/error/rate-limit";
 import type { AuthApiKeyOptions, AuthStorage } from "@oh-my-pi/pi-ai/auth-storage";
 import type { Api, Model } from "@oh-my-pi/pi-ai/types";
 
@@ -76,10 +75,10 @@ export function createApiKeyResolver(
 		provenance.record(resolved);
 		return resolved;
 	};
-	return async ({ lastChance, error, signal, previousKey }) => {
+	return async ({ lastChance, error, signal, previousKey, serviceTier }) => {
 		const rejectedAccessToken = provenance.accessFor(previousKey);
 		if (error === undefined) {
-			return resolveKey({ withinTurn });
+			return resolveKey({ withinTurn, serviceTier });
 		}
 		if (lastChance) {
 			// Account constraint (401 / usage / account-rate-limit): rotate to a
@@ -94,27 +93,20 @@ export function createApiKeyResolver(
 			const rotation = await registry.authStorage.limits.rotate(provider, sessionId, {
 				error,
 				modelId,
+				baseUrl,
 				signal,
 				apiKey: previousKey,
 			});
 			if (strict) return undefined;
-			if (!rotation.switched) {
-				const status = AIError.status(error);
-				const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
-				// No sibling for an account-quota failure: stop so the outer
-				// whole-turn retry layer can honor the recorded backoff. A hard
-				// auth decline can instead mean a peer refreshed the bearer.
-				if (AIError.isUsageLimit(error) || isUsageLimitOutcome(status, message)) return undefined;
-			}
-			const resolved = await resolveKey({ withinTurn: true });
-			return rotation.afterSiblingWait ? markAfterSiblingWait(resolved) : resolved;
+			return resolveAfterRotation(rotation, error, () => resolveKey({ withinTurn: true, serviceTier }));
 		}
 		return resolveKey({
 			forceRefresh: true,
 			signal,
-			refreshReason: AIError.status(error) === 401 ? "auth-recovery" : undefined,
+			refreshReason: refreshReasonFor(error),
 			rejectedAccessToken,
 			withinTurn: true,
+			serviceTier,
 		});
 	};
 }

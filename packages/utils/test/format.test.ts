@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { formatDuration, formatElapsed } from "@oh-my-pi/pi-utils/format";
+import { formatAge, formatDuration, formatElapsed } from "@oh-my-pi/pi-utils/format";
 
 describe("formatDuration", () => {
 	// Codex's wham/usage endpoint returns the prior window's reset_at until the
@@ -40,5 +40,15 @@ describe("formatElapsed", () => {
 		expect(formatElapsed(303_000)).toBe("5m3s");
 		expect(formatElapsed(3_630_000)).toBe("1h0m30s");
 		expect(formatElapsed(3_690_000)).toBe("1h1m30s");
+	});
+});
+
+describe("formatAge", () => {
+	const day = 86_400;
+	// Ages past a year once read as hundreds of months ("282mo ago").
+	it("switches from months to years at 365 days", () => {
+		expect(formatAge(364 * day)).toBe("12mo ago");
+		expect(formatAge(365 * day)).toBe("1y ago");
+		expect(formatAge(8_600 * day)).toBe("23y ago");
 	});
 });

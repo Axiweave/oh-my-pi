@@ -6,7 +6,7 @@ import { TempDir } from "@oh-my-pi/pi-utils";
 let tempDir: TempDir | null = null;
 
 async function freshStorage(): Promise<HistoryStorage> {
-	tempDir = TempDir.createSync("@omp-history-search-");
+	tempDir = TempDir.createSync("omp-history-search-");
 	HistoryStorage.close();
 	return HistoryStorage.open(tempDir.join("history.db"));
 }
@@ -33,104 +33,77 @@ afterEach(async () => {
 });
 
 describe("HistoryStorage.search", () => {
-	it("matches across punctuation in the query (FTS token alignment)", async () => {
+	it("removes deleted prompts from search and permits reinserting them", async () => {
 		const storage = await freshStorage();
-		await seed(storage, ["run git commit --amend now", "unrelated noise"]);
-
-		// Before the tokenization fix, `git-commit` produced a single FTS phrase
-		// `"git-commit"*` which matched nothing because unicode61 indexed the stored
-		// prompt as `git` and `commit` separately.
-		const results = storage.search("git-commit", 10);
-		expect(results.map(r => r.prompt)).toEqual(["run git commit --amend now"]);
+		await seed(storage, ["commit one", "commit two"]);
+		const deleted = storage.search("commit one", 10)[0]!;
+		storage.delete(deleted.id);
+		expect(storage.getRecent(10).map(entry => entry.prompt)).toEqual(["commit two"]);
+		expect(storage.search("commit", 10).map(entry => entry.prompt)).toEqual(["commit two"]);
+		await seed(storage, ["commit one"]);
+		expect(storage.search("commit", 10).map(entry => entry.prompt)).toEqual(["commit one", "commit two"]);
 	});
 
-	it("falls back to substring matching for infix queries FTS prefix cannot reach", async () => {
+	it.each([
+		[
+			"tokenizes punctuation",
+			"git-commit",
+			["run git commit --amend now", "noise"],
+			["run git commit --amend now"],
+			10,
+		],
+		[
+			"matches the parts of a punctuated term together",
+			"a/b",
+			["see a/b path", "alpha and beta note"],
+			["see a/b path"],
+			10,
+		],
+		["rejects separately occurring parts", "git-commit", ["commit to git"], [], 10],
+		["matches infix case-insensitively", "MIT", ["Recommit The Patch", "noise"], ["Recommit The Patch"], 10],
+		[
+			"ANDs every infix token",
+			"mit amend",
+			["commit and amend", "commit only", "amend only"],
+			["commit and amend"],
+			10,
+		],
+		[
+			"merges FTS and infix results by recency",
+			"commit",
+			["commit the changes", "precommit hook fix"],
+			["precommit hook fix", "commit the changes"],
+			10,
+		],
+		[
+			"limits globally sorted results",
+			"commit",
+			["commit one", "commit two", "precommit three", "precommit four"],
+			["precommit four", "precommit three"],
+			2,
+		],
+		["rejects queries without tokens", "---", ["whatever"], [], 10],
+		["matches a short token", "go", ["go run main", "node script"], ["go run main"], 10],
+		[
+			"ANDs a short token and an infix",
+			"go mit",
+			["go commit changes", "go run main", "commit changes"],
+			["go commit changes"],
+			10,
+		],
+	] as const)("%s", async (_name, query, prompts, matches, limit) => {
 		const storage = await freshStorage();
-		await seed(storage, ["run git commit later", "totally unrelated text"]);
-
-		// FTS5 `*` is prefix-only — `mit` cannot match `commit` via FTS.
-		// Substring fallback must catch it.
-		const results = storage.search("mit", 10);
-		expect(results.map(r => r.prompt)).toEqual(["run git commit later"]);
-	});
-
-	it("AND's substring tokens so multi-word infix queries narrow results", async () => {
-		const storage = await freshStorage();
-		await seed(storage, [
-			"commit and amend the patch",
-			"commit only without the other",
-			"amend only without the other",
-		]);
-
-		// Each token must appear (as substring). `mit` is infix of `commit`, so FTS
-		// returns nothing; substring fallback must AND both tokens.
-		const results = storage.search("mit amend", 10);
-		expect(results.map(r => r.prompt)).toEqual(["commit and amend the patch"]);
-	});
-
-	it("returns merged FTS and substring fallback matches by recency", async () => {
-		const storage = await freshStorage();
-		// Insert oldest -> newest. The newest row is substring-only; it must not
-		// be pushed behind older FTS prefix matches in Ctrl+R results.
-		await seed(storage, ["commit the changes", "precommit hook fix"]);
-
-		const results = storage.search("commit", 10);
-		expect(results.map(r => r.prompt)).toEqual([
-			"precommit hook fix", // substring-only (`commit` is infix of `precommit`)
-			"commit the changes", // FTS prefix match on token `commit`
-		]);
-	});
-
-	it("matches case-insensitively for substring fallback", async () => {
-		const storage = await freshStorage();
-		await seed(storage, ["Recommit The Patch"]);
-
-		const results = storage.search("MIT", 10);
-		expect(results.map(r => r.prompt)).toEqual(["Recommit The Patch"]);
-	});
-
-	it("returns empty for queries with no alphanumeric characters", async () => {
-		const storage = await freshStorage();
-		await seed(storage, ["whatever"]);
-
-		expect(storage.search("---", 10)).toEqual([]);
-		expect(storage.search("  ", 10)).toEqual([]);
-	});
-
-	it("respects the limit after globally sorting merged FTS and substring results", async () => {
-		const storage = await freshStorage();
-		await seed(storage, ["commit one", "commit two", "precommit three", "precommit four"]);
-
-		const results = storage.search("commit", 2);
-		expect(results).toHaveLength(2);
-		expect(results.map(r => r.prompt)).toEqual(["precommit four", "precommit three"]);
-	});
-
-	it("matches short tokens via the substring fallback", async () => {
-		const storage = await freshStorage();
-		await seed(storage, ["go run main", "node script"]);
-
-		// Defends short-query (<= 2 char) matching end-to-end.
-		const results = storage.search("go", 10);
-		expect(results.map(r => r.prompt)).toEqual(["go run main"]);
-	});
-
-	it("AND's tokens correctly when one is short and one is an infix", async () => {
-		const storage = await freshStorage();
-		await seed(storage, ["go commit changes", "go run main", "commit changes"]);
-
-		// `go` matches via FTS, `mit` only matches via substring (infix of commit).
-		// Combined: only `go commit changes` satisfies both as substrings.
-		const results = storage.search("go mit", 10);
-		expect(results.map(r => r.prompt)).toEqual(["go commit changes"]);
+		await seed(storage, [...prompts]);
+		expect(storage.search(query, limit).map(row => row.prompt)).toEqual([...matches]);
 	});
 
 	describe("project scope", () => {
 		it("returns only prompts associated with the normalized current folder", async () => {
 			const storage = await freshStorage();
-			await storage.add("current folder prompt", "/projects/current/./");
-			await storage.add("other folder prompt", "/projects/other");
-			await storage.add("prompt without a folder");
+			void storage.add("current folder prompt", "/projects/current/./");
+			void storage.add("other folder prompt", "/projects/other");
+			void storage.add("prompt without a folder");
+			await storage.flush();
 
 			expect(storage.getRecent(10, { cwd: "/projects/current" })).toEqual([
 				expect.objectContaining({
@@ -142,9 +115,10 @@ describe("HistoryStorage.search", () => {
 
 		it("keeps prefix and token-AND substring matching inside one folder", async () => {
 			const storage = await freshStorage();
-			await storage.add("commit and amend current", "/projects/current");
-			await storage.add("commit only current", "/projects/current");
-			await storage.add("commit and amend other", "/projects/other");
+			void storage.add("commit and amend current", "/projects/current");
+			void storage.add("commit only current", "/projects/current");
+			void storage.add("commit and amend other", "/projects/other");
+			await storage.flush();
 
 			expect(storage.search("com", 10, { cwd: "/projects/current" }).map(entry => entry.prompt)).toEqual([
 				"commit only current",
@@ -157,9 +131,10 @@ describe("HistoryStorage.search", () => {
 
 		it("uses location recency and retains shared prompts in every folder", async () => {
 			const storage = await freshStorage();
-			await storage.add("shared prompt", "/projects/a/./", "a-session");
-			await storage.add("other local prompt", "/projects/a", "other-session");
-			await storage.add("shared prompt", "/projects/b", "b-session");
+			void storage.add("shared prompt", "/projects/a/./", "a-session");
+			void storage.add("other local prompt", "/projects/a", "other-session");
+			void storage.add("shared prompt", "/projects/b", "b-session");
+			await storage.flush();
 			if (!tempDir) throw new Error("temporary history directory is unavailable");
 			const db = new Database(tempDir.join("history.db"));
 			try {
@@ -191,9 +166,10 @@ describe("HistoryStorage.search", () => {
 
 		it("filters the latest session within a project without losing shared prompts", async () => {
 			const storage = await freshStorage();
-			await storage.add("commit shared patch", "/projects/a", "a-session");
-			await storage.add("commit other patch", "/projects/a", "other-session");
-			await storage.add("commit shared patch", "/projects/b", "b-session");
+			void storage.add("commit shared patch", "/projects/a", "a-session");
+			void storage.add("commit other patch", "/projects/a", "other-session");
+			void storage.add("commit shared patch", "/projects/b", "b-session");
+			await storage.flush();
 
 			const filter = { cwd: "/projects/a/./", sessionId: "a-session" };
 			expect(storage.getRecent(10, filter).map(entry => entry.prompt)).toEqual(["commit shared patch"]);

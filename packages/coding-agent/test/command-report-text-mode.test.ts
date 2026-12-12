@@ -1,156 +1,124 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import * as path from "node:path";
-import { Agent } from "@oh-my-pi/pi-agent-core";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
-import { Text } from "@oh-my-pi/pi-tui";
-import { Composer } from "@oh-my-pi/pi-tui/prompt/composer";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
-import { TempDir } from "@oh-my-pi/pi-utils";
-import { VirtualTerminal } from "../../tui/test/virtual-terminal";
+import { describe, expect, it } from "bun:test";
+import { cfgTuiPinComposerBottom } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { jsx } from "@oh-my-pi/pi-tui";
+import { useModeHarness } from "./helpers/ucodingagen28";
 
 const ROWS = 32;
 
-function screen(term: VirtualTerminal): string[] {
-	return term.getViewport().map(row => Bun.stripANSI(row).trimEnd());
-}
+/** The viewport row showing `text` (blocks are indented), or -1. */
+const rowOf = (screen: string[], text: string) => screen.findIndex(row => row.trim() === text);
+const shows = (screen: string[], text: string) => screen.some(row => row.includes(text));
 
-for (const streamingScrollback of [false, true]) {
-	describe(`text-mode command reports (streaming scrollback: ${streamingScrollback})`, () => {
-		let tempDir: TempDir;
-		let authStorage: AuthStorage;
-		let session: AgentSession;
-		let mode: InteractiveMode;
-		let term: VirtualTerminal;
+describe("text-mode command reports on a real terminal core", () => {
+	const h = useModeHarness("pi-command-report-", ROWS);
 
-		beforeAll(() => {
-			initTheme();
-		});
+	async function mountTranscript(rows: number): Promise<string> {
+		await h.mode.init({ suppressWelcomeIntro: true });
+		void h.mode.getUserInput();
+		await h.term.settle();
+		for (let i = 0; i < rows; i++) h.mode.present(() => jsx("text", { text: `TRANSCRIPT ${i}` }));
+		const last = `TRANSCRIPT ${rows - 1}`;
+		await h.term.waitFor(screen => rowOf(screen, last) !== -1);
+		await h.term.settle();
+		return last;
+	}
 
-		beforeEach(async () => {
-			resetSettingsForTest();
-			tempDir = TempDir.createSync("@pi-command-report-");
-			await Settings.init({ inMemory: true, cwd: tempDir.path() });
-			authStorage = await AuthStorage.create(path.join(tempDir.path(), "testauth.db"));
-			const modelRegistry = new ModelRegistry(authStorage);
-			const model = modelRegistry.find("anthropic", "claude-sonnet-4-5");
-			if (!model) throw new Error("Expected claude-sonnet-4-5 to exist in registry");
-			session = new AgentSession({
-				agent: new Agent({ initialState: { model, systemPrompt: ["Test"], tools: [], messages: [] } }),
-				sessionManager: SessionManager.create(tempDir.path(), tempDir.path()),
-				settings: Settings.isolated({ "display.streamingScrollback": streamingScrollback }),
-				modelRegistry,
-			});
-			term = new VirtualTerminal(120, ROWS);
-			const composer = new Composer({ terminal: term });
-			mode = new InteractiveMode(session, "test", undefined, () => {}, undefined, undefined, undefined, composer);
-		});
+	async function runCommand(command: string, shown: string): Promise<void> {
+		h.term.type(command);
+		await h.term.waitFor(screen => shows(screen, command));
+		h.term.press("enter");
+		await h.term.waitFor(screen => shows(screen, shown));
+	}
 
-		afterEach(async () => {
-			mode?.stop();
-			await session?.dispose();
-			authStorage?.close();
-			tempDir?.removeSync();
-			resetSettingsForTest();
-		});
+	it.each([5, 40])(
+		"opens `/changelog full` as a scrollable full-screen page and Esc returns to the untouched screen (%i transcript rows)",
+		async rows => {
+			const last = await mountTranscript(rows);
+			const before = rowOf(h.term.screen(), last);
+			await runCommand("/changelog full", "Full Changelog");
+			expect(shows(h.term.screen(), "PgUp/PgDn scroll")).toBe(true);
+			expect(rowOf(h.term.screen(), last)).toBe(-1);
+			const page = h.term.screen().join("\n");
+			h.term.press("pagedown");
+			await h.term.waitFor(screen => screen.join("\n") !== page);
+			expect(shows(h.term.screen(), "Full Changelog")).toBe(true);
 
-		async function mountTranscript(rows: number): Promise<string> {
-			await mode.init({ suppressWelcomeIntro: true });
-			void mode.getUserInput();
-			await term.waitForRender();
-			for (let i = 0; i < rows; i++) mode.chatContainer.addChild(new Text(`TRANSCRIPT ${i}`, 0, 0));
-			mode.ui.requestRender();
-			const last = `TRANSCRIPT ${rows - 1}`;
-			const expected = Array.from({ length: rows }, (_, index) => `TRANSCRIPT ${index}`);
-			// Seeing the final row is not sufficient: the first pressure frame can
-			// show it before the header-retirement follow-up publishes older rows.
-			await term.waitForRender(() => {
-				const recorded = term
-					.getScrollBuffer()
-					.map(row => Bun.stripANSI(row).trimEnd())
-					.filter(row => /^TRANSCRIPT \d+$/.test(row));
-				return screen(term).includes(last) && Bun.deepEquals(recorded, expected);
-			});
-			expect(
-				term
-					.getScrollBuffer()
-					.map(row => Bun.stripANSI(row).trimEnd())
-					.filter(row => /^TRANSCRIPT \d+$/.test(row)),
-			).toEqual(expected);
-			return last;
-		}
+			h.term.press("escape");
+			await h.term.waitFor(screen => !shows(screen, "Full Changelog"));
+			expect(rowOf(h.term.screen(), last)).toBe(before);
+			// Nothing of the page reached the main screen, and no transcript row was duplicated.
+			const buffer = [...h.term.scrollback(), ...h.term.screen()];
+			expect(buffer.filter(row => row.trim() === last)).toHaveLength(1);
+			expect(shows(buffer, "Full Changelog")).toBe(false);
+		},
+	);
 
-		async function runCommand(command: string, shown: string): Promise<void> {
-			// Isolate the report's geometry from typing a draft: current editor rows
-			// intentionally retire transcript history under the fork's pressure policy.
-			await executeBuiltinSlashCommand(command, { ctx: mode });
-			await term.waitForRender(() => screen(term).some(row => row.includes(shown)));
-		}
+	it("shows a report that fits above the editor like /btw and Esc takes it away", async () => {
+		const last = await mountTranscript(40);
+		// Typing the command opens the autocomplete menu, which pushes transcript rows into history
+		// for good; open and close it once so the baseline already has that shift.
+		h.term.type("/tools");
+		await h.term.waitFor(screen => shows(screen, "Open debug tools selector"));
+		for (let i = 0; i < "/tools".length; i++) h.term.press("backspace");
+		await h.term.waitFor(screen => !shows(screen, "Open debug tools selector"));
+		await h.term.settle();
+		const lastRow = rowOf(h.term.screen(), last);
+		await runCommand("/tools", "Available Tools");
+		expect(shows(h.term.screen(), "to close")).toBe(true);
+		// Inline: on the main screen, covering the live transcript rows; none of it reaches history.
+		expect(h.term.engine.isMainScreen).toBe(true);
+		expect(shows(h.term.scrollback(), "Available Tools")).toBe(false);
 
-		it.each([5, 40])(
-			"opens `/changelog full` as a scrollable full-screen page and Esc returns to the untouched screen (%i transcript rows)",
-			async rows => {
-				const last = await mountTranscript(rows);
-				const before = screen(term);
-				const historyRows = term.getBufferPosition().baseY;
-				await runCommand("/changelog full", "Full Changelog");
-				expect(screen(term).some(row => row.includes("PgUp/PgDn scroll"))).toBe(true);
-				expect(screen(term).some(row => row.includes(last))).toBe(false);
-				const page = screen(term).join("\n");
-				term.sendInput("\x1b[6~");
-				await term.waitForRender(() => screen(term).join("\n") !== page);
-				expect(screen(term).some(row => row.includes("Full Changelog"))).toBe(true);
-
-				term.sendInput("\x1b");
-				await term.waitForRender(() => !screen(term).some(row => row.includes("Full Changelog")));
-				expect(screen(term).indexOf(last)).toBe(before.indexOf(last));
-				expect(term.getBufferPosition().baseY).toBe(historyRows);
-				// Nothing of the page reached the main screen, and no transcript row was duplicated.
-				const buffer = term.getScrollBuffer().map(row => Bun.stripANSI(row).trimEnd());
-				expect(buffer.filter(row => row === last)).toHaveLength(1);
-				expect(buffer.some(row => row.includes("Full Changelog"))).toBe(false);
-			},
-		);
-
-		it("shows a report that fits above the editor like /btw and Esc takes it away", async () => {
-			const last = await mountTranscript(40);
-			const lastRow = screen(term).indexOf(last);
-			const historyRows = term.getBufferPosition().baseY;
-			await runCommand("/tools", "Available Tools");
-			expect(screen(term).some(row => row.includes("to close"))).toBe(true);
-			// Inline: the transcript stays on the main screen, only covered from below.
-			expect(screen(term).some(row => row.startsWith("TRANSCRIPT"))).toBe(true);
-
-			term.sendInput("\x1b");
-			await term.waitForRender(() => !screen(term).some(row => row.includes("Available Tools")));
-			expect(screen(term).indexOf(last)).toBe(lastRow);
-			expect(term.getBufferPosition().baseY).toBe(historyRows);
-		});
-
-		it.each([
-			["/mcp help", "MCP Server Management"],
-			["/mcp list", "MCP Servers"],
-			["/ssh help", "SSH Host Management"],
-			["/ssh list", "SSH Hosts"],
-		])("`%s` reports outside the transcript and Esc takes it away", async (command, title) => {
-			const last = await mountTranscript(40);
-			const lastRow = screen(term).indexOf(last);
-			const historyRows = term.getBufferPosition().baseY;
-			const blocks = mode.chatContainer.children.length;
-			await runCommand(command, title);
-			expect(mode.chatContainer.children).toHaveLength(blocks);
-
-			term.sendInput("\x1b");
-			await term.waitForRender(() => !screen(term).some(row => row.includes(title)));
-			expect(screen(term).indexOf(last)).toBe(lastRow);
-			expect(term.getBufferPosition().baseY).toBe(historyRows);
-			const buffer = term.getScrollBuffer().map(row => Bun.stripANSI(row));
-			expect(buffer.some(row => row.includes(title))).toBe(false);
-		});
+		h.term.press("escape");
+		await h.term.waitFor(screen => !shows(screen, "Available Tools"));
+		expect(rowOf(h.term.screen(), last)).toBe(lastRow);
 	});
-}
+
+	it.each([
+		[3, false],
+		[3, true],
+		[40, false],
+		[40, true],
+	] as const)("draws a docked report below the transcript (%i transcript rows, pin=%s)", async (rows, pinned) => {
+		cfgTuiPinComposerBottom.override(h.session.settings, pinned);
+		const last = await mountTranscript(rows);
+		const before = h.term.screen();
+		const scrolled = h.term.scrollback().length;
+		await runCommand("/ssh help", "SSH Host Management");
+		const screen = h.term.screen();
+		const reportTop = screen.findIndex(row => row.includes("SSH Host Management"));
+		const lastRow = rowOf(screen, last);
+		if (rows === 3) expect(lastRow).toBe(rowOf(before, last));
+		else expect(rowOf(screen, "TRANSCRIPT 38")).toBe(reportTop - 3);
+		// Only a pinned dock with spare room leaves blank rows above the report.
+		if (pinned && rows === 3) {
+			expect(reportTop).toBeGreaterThan(lastRow + 1);
+			expect(screen.slice(lastRow + 1, reportTop).every(row => !row.trim())).toBe(true);
+		} else expect(lastRow).toBe(reportTop - 1);
+		// The rows it covers are not moved into history: closing it brings the screen back as it was.
+		expect(h.term.scrollback()).toHaveLength(scrolled);
+
+		h.term.press("escape");
+		await h.term.waitFor(screen => !shows(screen, "SSH Host Management"));
+		expect(h.term.screen()).toEqual(before);
+	});
+
+	it.each([
+		["/mcp help", "MCP Server Management"],
+		["/mcp list", "MCP Servers"],
+		["/ssh help", "SSH Host Management"],
+		["/ssh list", "SSH Hosts"],
+	])("`%s` reports outside the transcript and Esc takes it away", async (command, title) => {
+		const last = await mountTranscript(40);
+		const lastRow = rowOf(h.term.screen(), last);
+		const blocks = h.mode.shell.transcript.blocks().length;
+		await runCommand(command, title);
+		expect(h.mode.shell.transcript.blocks()).toHaveLength(blocks);
+
+		h.term.press("escape");
+		await h.term.waitFor(screen => !shows(screen, title));
+		expect(rowOf(h.term.screen(), last)).toBe(lastRow);
+		const buffer = [...h.term.scrollback(), ...h.term.screen()];
+		expect(shows(buffer, title)).toBe(false);
+	});
+});

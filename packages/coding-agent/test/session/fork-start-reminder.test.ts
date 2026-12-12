@@ -363,7 +363,7 @@ describe("renderForkStartReminder", () => {
 
 describe("sharesSourceCwd", () => {
 	it("matches the same directory through symlinks and falls back for missing paths", () => {
-		using tempDir = TempDir.createSync("@omp-fork-start-cwd-");
+		using tempDir = TempDir.createSync("omp-fork-start-cwd-");
 		const source = path.join(tempDir.path(), "source");
 		const other = path.join(tempDir.path(), "other");
 		const link = path.join(tempDir.path(), "link");

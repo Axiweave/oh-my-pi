@@ -13,7 +13,7 @@ import {
 	type StaysMode,
 } from "@oh-my-pi/pi-ai/auth-storage";
 import { credentialPinHash } from "@oh-my-pi/pi-ai/auth/affinity";
-import { OAUTH_REFRESH_SKEW_MS } from "@oh-my-pi/pi-ai/auth/refresh";
+import { oauthRefreshSkewMs } from "@oh-my-pi/pi-ai/auth/refresh";
 import { getEnvApiKeyName } from "@oh-my-pi/pi-ai/env-api-key";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import * as oauthUtils from "@oh-my-pi/pi-ai/registry/oauth";
@@ -107,6 +107,7 @@ type Pool = {
 async function withPool<T>(
 	accounts: readonly Account[],
 	options: {
+		store?: SqliteAuthCredentialStore;
 		routing?: ProviderRouting;
 		defaultReservePct?: number;
 		headerLearning?: boolean;
@@ -119,6 +120,7 @@ async function withPool<T>(
 	);
 	const accountPolicies = policiesFor(accounts);
 	const { authStorage, store } = await createRoutingStorage({
+		store: options.store,
 		credentials: accounts.map((account, index) => ({
 			...createCredential(accountId(index), emailOf(index)),
 			...(account.stale ? { expires: Date.now() - 1 } : {}),
@@ -459,7 +461,16 @@ describe("stays modes", () => {
 					usage: { primary: g.int(0, 50) / 100, secondary: g.int(0, 50) / 100, secondaryResetMs: 72 * HOUR_MS },
 				}));
 				const pinned = g.int(0, accounts.length - 1);
-				await withPool(accounts, { routing: { mode, stays: "strict" } }, async pool => {
+				const store = new SqliteAuthCredentialStore(new Database(":memory:"));
+				if (source === "invalidate" || source === "suspect") {
+					// AuthStorage detects the broker's suspect hook when it wraps the store.
+					Object.assign(store, {
+						markCredentialSuspect: async (id: number) => {
+							await store.deleteAuthCredential(id, "grant dead");
+						},
+					});
+				}
+				await withPool(accounts, { store, routing: { mode, stays: "strict" } }, async pool => {
 					// Keys resolve as `api-acct-<n>`: the login key reads as 99, the env key as 98.
 					await pool.authStorage.credentials.upsert(PROVIDER, {
 						type: "api_key",
@@ -482,14 +493,6 @@ describe("stays modes", () => {
 						await pool.authStorage.limits.rotate(PROVIDER, "s", {
 							error: new Error("401 invalidated oauth token"),
 							credentialId: pool.ids[pinned],
-						});
-					}
-					if (source === "invalidate" || source === "suspect") {
-						// A broker's suspect check finds the grant dead and removes the row.
-						Object.assign(pool.store, {
-							markCredentialSuspect: async (id: number) => {
-								await pool.store.deleteAuthCredential(id, "grant dead");
-							},
 						});
 					}
 					if (source === "invalidate") {
@@ -2454,7 +2457,7 @@ describe("disabled accounts", () => {
 			for (const disabledIndex of [0, 1]) {
 				const accounts = [0, 1].map(index => ({
 					disabled: index === disabledIndex,
-					expires: Date.now() + (index === disabledIndex ? OAUTH_REFRESH_SKEW_MS / 2 : WEEK_MS),
+					expires: Date.now() + (index === disabledIndex ? oauthRefreshSkewMs(PROVIDER) / 2 : WEEK_MS),
 				}));
 				await withRefreshingPool(accounts, async pool => {
 					const served = await pool.authStorage.keys.getWithCredential(PROVIDER, "s");

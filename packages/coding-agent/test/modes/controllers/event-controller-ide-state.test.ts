@@ -1,22 +1,10 @@
-/**
- * Regression tests for `EventController`'s IDE session-state publishing:
- * `working` on `agent_start`, and `done`/`failed`/`idle` on a terminal
- * `agent_end`, gated the same way as `sendErrorNotification` (retry-pending,
- * non-terminal `agent_end`), but independent of the desktop notification
- * settings that gate `sendCompletionNotification`/`sendErrorNotification`.
- */
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
+/** Only the main view publishes turn state. A job wait can settle the UI before the run ends. */
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { setImmediate } from "node:timers/promises";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { resetSettingsForTest, Settings, settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import type { McpConnectionStatusEvent } from "@oh-my-pi/pi-coding-agent/mcp/startup-events";
 import { EventController } from "@oh-my-pi/pi-coding-agent/modes/controllers/event-controller";
-import { KeybindingsManager } from "@oh-my-pi/pi-tui/app-keybindings";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
 import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import * as unexpectedStopClassifier from "@oh-my-pi/pi-coding-agent/session/unexpected-stop-classifier";
@@ -24,49 +12,26 @@ import * as titleGenerator from "@oh-my-pi/pi-coding-agent/utils/title-generator
 
 import { cfgCompletionNotify, cfgErrorNotify } from "@oh-my-pi/pi-coding-agent/modes/settings";
 
-/** Shared fake `ide` MCP connection: `sent` collects `params.state` in call order. */
-function fakeIdeManager({
-	connected = true,
-	notify,
-}: {
-	connected?: boolean;
-	notify?: (method: string, params: Record<string, unknown>) => Promise<void>;
-} = {}): {
-	manager: MCPManager;
-	sent: unknown[];
-	listeners: Array<(event: McpConnectionStatusEvent) => void>;
-	fire: (event: McpConnectionStatusEvent) => void;
-} {
+import { createInteractiveModeContext } from "../../helpers/interactive-mode-context";
+import { agentPause, useControllerEnv } from "../../helpers/ucodingagen14";
+
+useControllerEnv();
+
+function fakeIdeManager() {
 	const sent: unknown[] = [];
-	const listeners: Array<(event: McpConnectionStatusEvent) => void> = [];
 	const manager = {
 		getConnection: (name: string) =>
-			connected && name === "ide"
+			name === "ide"
 				? {
 						transport: {
-							notify: async (method: string, params: Record<string, unknown>) => {
+							notify: async (_method: string, params: Record<string, unknown>) => {
 								sent.push(params.state);
-								await notify?.(method, params);
 							},
 						},
 					}
 				: undefined,
-		addConnectionStatusListener: (fn: (event: McpConnectionStatusEvent) => void) => {
-			listeners.push(fn);
-			return () => {
-				const index = listeners.indexOf(fn);
-				if (index !== -1) listeners.splice(index, 1);
-			};
-		},
 	} as unknown as MCPManager;
-	return {
-		manager,
-		sent,
-		listeners,
-		fire: (event: McpConnectionStatusEvent) => {
-			for (const listener of listeners) listener(event);
-		},
-	};
+	return { manager, sent };
 }
 
 /** Wait one event-loop turn to drain notification and settlement continuations. */
@@ -84,23 +49,12 @@ function restoreWarpProtocolEnvironment(): void {
 	}
 }
 
-beforeAll(() => {
-	initTheme();
-});
-
 beforeEach(async () => {
-	resetSettingsForTest();
 	delete process.env.WARP_CLI_AGENT_PROTOCOL_VERSION;
-	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-ide-state-ec-"));
-	await Settings.init({ inMemory: true, cwd: tempDir });
 	vi.spyOn(titleGenerator, "setTerminalTitleState").mockImplementation(() => {});
 });
 
-afterEach(() => {
-	vi.restoreAllMocks();
-	resetSettingsForTest();
-	restoreWarpProtocolEnvironment();
-});
+afterEach(restoreWarpProtocolEnvironment);
 
 type StopReason = "stop" | "aborted" | "error";
 
@@ -123,49 +77,17 @@ function makeTurnEndContext(
 	mcpManager: MCPManager | undefined,
 	options: { lastAssistantMessage?: AssistantMessage; focusedSubagent?: boolean } = {},
 ): InteractiveModeContext {
-	const session = {
-		isStreaming: false,
-		isCompacting: false,
-		hasPostPromptWork: false,
-		queuedMessageCount: 0,
-		waitForIdle: async () => {},
-		messages: [] as AssistantMessage[],
-		getLastAssistantMessage: () => options.lastAssistantMessage,
-		hasPendingAsyncWork: () => false,
-		hasRunningAsyncJobs: () => false,
-		hasPendingAsyncDelivery: () => false,
-		getContextUsage: () => undefined,
-		agent: { getPendingToolResults: () => [] },
-	};
-	const viewSession = options.focusedSubagent ? { ...session, isStreaming: true } : session;
-	return {
-		isInitialized: true,
-		keybindings: KeybindingsManager.inMemory(),
-		loadingAnimation: undefined,
-		autoCompactionLoader: undefined,
-		retryLoader: undefined,
-		focusedAgentId: undefined,
-		streamingComponent: undefined,
-		streamingMessage: undefined,
-		pendingTools: new Map<string, unknown>(),
-		flushPendingModelSwitch: async () => {},
-		flushPendingCommandOutput: () => {},
-		syncRetryHintRow: () => {},
-		ui: { requestRender: () => {}, requestComponentRender: () => {} },
-		chatContainer: { removeChild: () => {} },
-		statusContainer: { clear: () => {}, disposeChildren: () => {}, addChild: () => {} },
-		statusLine: { markActivityEnd: () => {}, markActivityStart: () => {} },
-		editor: { getText: () => "" },
-		sessionManager: { getSessionName: () => "test-session" },
-		clearPinnedError: () => {},
-		ensureLoadingAnimation: () => {},
-		setWorkingMessage: () => {},
-		showError: () => {},
-		session,
-		viewSession,
+	const ctx = createInteractiveModeContext({
 		mcpManager,
-		settings: Settings.instance,
-	} as unknown as InteractiveModeContext;
+		session: { getLastAssistantMessage: () => options.lastAssistantMessage },
+		sessionManager: { getSessionName: () => "test-session" },
+	});
+	Object.defineProperty(ctx, "viewSession", {
+		configurable: true,
+		writable: true,
+		value: options.focusedSubagent ? { ...ctx.session, isStreaming: true } : ctx.session,
+	});
+	return ctx;
 }
 
 describe("EventController IDE session-state publishing", () => {
@@ -207,16 +129,13 @@ describe("EventController IDE session-state publishing", () => {
 		}
 	});
 
-	it("does not publish for a non-terminal agent_end with queued input", async () => {
+	it("does not publish for a pause with queued input", async () => {
 		const fake = fakeIdeManager();
 		const ctx = makeTurnEndContext(fake.manager);
 		Object.assign(ctx.session, { queuedMessageCount: 1 });
 		const controller = new EventController(ctx);
 
-		await controller.handleEvent({
-			...makeAgentEndEvent([makeAssistantMessage("stop")]),
-			isTerminal: false,
-		} as Extract<AgentSessionEvent, { type: "agent_end" }>);
+		await controller.handleEvent({ ...agentPause(true, [makeAssistantMessage("stop")]), awaiting: false });
 		await flushMicrotasks();
 
 		expect(fake.sent).toEqual([]);
@@ -231,12 +150,7 @@ describe("EventController IDE session-state publishing", () => {
 		for (const [stopReason, focusSubagent, expected] of cases) {
 			const fake = fakeIdeManager();
 			const ctx = makeTurnEndContext(fake.manager);
-			const drained = Promise.withResolvers<void>();
-			let pending = true;
-			Object.assign(ctx.session, {
-				hasPendingAsyncWork: () => pending,
-				settleAsyncWork: () => drained.promise,
-			});
+			Object.assign(ctx.session, { hasPendingAsyncWork: () => true, isRunActive: true });
 			const controller = new EventController(ctx);
 
 			await controller.handleEvent({ type: "agent_start" });
@@ -246,17 +160,13 @@ describe("EventController IDE session-state publishing", () => {
 				message: makeAssistantMessage(stopReason),
 				toolResults: [],
 			} as Extract<AgentSessionEvent, { type: "turn_end" }>);
-			await controller.handleEvent({
-				...makeAgentEndEvent([makeAssistantMessage(stopReason)]),
-				isTerminal: false,
-				awaitingAsyncWork: true,
-			});
+			await controller.handleEvent(agentPause(true, [makeAssistantMessage(stopReason)]));
 			await flushMicrotasks();
 			expect(fake.sent).toEqual(["working"]);
 
 			if (focusSubagent) Object.assign(ctx, { viewSession: { ...ctx.session } });
-			pending = false;
-			drained.resolve();
+			Object.assign(ctx.session, { hasPendingAsyncWork: () => false, isRunActive: false });
+			await controller.handleEvent(makeAgentEndEvent([makeAssistantMessage(stopReason)]));
 			await flushMicrotasks();
 
 			expect(fake.sent).toEqual(expected);
@@ -351,26 +261,26 @@ describe("EventController IDE session-state publishing", () => {
 });
 
 describe("EventController background-job settle judge", () => {
-	type AgentEnd = Extract<AgentSessionEvent, { type: "agent_end" }>;
+	type Pause = Extract<AgentSessionEvent, { type: "agent_pause" }>;
 
-	/** A main session whose own jobs run until `drain()`; the final reply settles with `awaitingAsyncWork`. */
+	/** The session emits a terminal end when all jobs drain without a wake. */
 	function jobWaitHarness() {
 		const fake = fakeIdeManager();
 		const ctx = makeTurnEndContext(fake.manager);
-		const drained = Promise.withResolvers<void>();
 		let running = true;
 		let lastReply: AssistantMessage | undefined;
 		Object.assign(ctx.session, {
 			hasPendingAsyncWork: () => running,
 			hasRunningAsyncJobs: () => running,
-			settleAsyncWork: () => drained.promise,
+			isRunActive: true,
+			wakeSources: { jobs: ["watcher"], agents: [], queued: false },
 			getLastAssistantMessage: () => lastReply,
 		});
 		const controller = new EventController(ctx);
 		const notify = vi.spyOn(controller, "sendCompletionNotification").mockImplementation(() => {});
-		const settle = (message: AssistantMessage = makeAssistantMessage("stop")): AgentEnd => {
+		const settle = (message: AssistantMessage = makeAssistantMessage("stop")): Pause => {
 			lastReply = message;
-			return { ...makeAgentEndEvent([message]), isTerminal: false, awaitingAsyncWork: true };
+			return agentPause(true, [message]);
 		};
 		/** The session's last reply changes, as `/new` (none) or `/resume` (another session's) makes it. */
 		const replaceLastReply = (message: AssistantMessage | undefined) => {
@@ -378,11 +288,29 @@ describe("EventController background-job settle judge", () => {
 		};
 		const drain = async () => {
 			running = false;
-			drained.resolve();
+			Object.assign(ctx.session, { isRunActive: false, wakeSources: undefined });
+			await controller.handleEvent(makeAgentEndEvent(lastReply ? [lastReply] : []));
 			await flushMicrotasks();
 		};
 		return { fake, ctx, controller, notify, settle, drain, replaceLastReply };
 	}
+
+	it("Esc cancels the judge and leaves the IDE idle while the jobs keep running", async () => {
+		const verdict = Promise.withResolvers<boolean | undefined>();
+		const judge = vi.spyOn(unexpectedStopClassifier, "classifyNeedsUser").mockReturnValue(verdict.promise);
+		const h = jobWaitHarness();
+		Object.assign(h.ctx.session, { abort: async () => {} });
+		await h.controller.handleEvent({ type: "agent_start" });
+		await h.controller.handleEvent(h.settle());
+		await h.controller.stopAwaitingAsyncWork();
+		expect(judge.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+		verdict.resolve(true);
+		Object.assign(h.ctx.session, { isRunActive: false });
+		await h.controller.handleEvent(makeAgentEndEvent([makeAssistantMessage("stop")]));
+		await flushMicrotasks();
+		expect(h.fake.sent).toEqual(["working", "idle"]);
+		expect(h.notify).not.toHaveBeenCalled();
+	});
 
 	it("settles a reply that needs the user as needs-input once, and the job drain keeps it", async () => {
 		vi.spyOn(unexpectedStopClassifier, "classifyNeedsUser").mockResolvedValue(true);
@@ -510,8 +438,8 @@ describe("EventController background-job settle judge", () => {
 			content: [{ type: "toolCall", id: "t1", name: "bash", arguments: {} }],
 		} as unknown as AssistantMessage;
 		// Each case breaks one rule of an otherwise judged settle `event`.
-		const cases: Array<[string, (ctx: InteractiveModeContext, event: AgentEnd) => AgentEnd]> = [
-			["no awaited async work", (_ctx, event) => ({ ...event, awaitingAsyncWork: false })],
+		const cases: Array<[string, (ctx: InteractiveModeContext, event: Pause) => Pause]> = [
+			["no awaited async work", (_ctx, event) => ({ ...event, awaiting: false })],
 			["aborted reply", (_ctx, event) => ({ ...event, messages: [makeAssistantMessage("aborted")] })],
 			["error reply", (_ctx, event) => ({ ...event, messages: [makeAssistantMessage("error")] })],
 			["reply with a tool call", (_ctx, event) => ({ ...event, messages: [toolCall] })],

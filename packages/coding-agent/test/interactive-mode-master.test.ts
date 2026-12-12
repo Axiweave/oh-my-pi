@@ -5,7 +5,7 @@
  *   (`/new`, `/clear`, `/delete`, switch) unless the target restores plan, vibe, or impl_review.
  * - Master mode and vibe and plan (on and paused) exclude each other. Master mode takes precedence over speckit-auto:
  *   entry turns it off, and a saved state or startup default keeps it off. Goal and loop do not block it.
- * - Entry needs `async.enabled` and an async job manager.
+ * - Entry needs an async job manager.
  * - `--master` startup shows a reason and stays off when an entry check refuses.
  */
 import * as fs from "node:fs";
@@ -29,12 +29,13 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { VibeSessionRegistry } from "@oh-my-pi/pi-coding-agent/vibe/runtime";
 import { VIBE_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/tools/vibe";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
+import { initTheme } from "../src/ui/theme/service";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createAssistantMessage, createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
 const PHASE_COMMANDS = SPECKIT_PHASE_COMMANDS.map(phase => `speckit.${phase}`);
-const ASYNC_OFF_TEXT = "Master mode needs background work. Enable async.enabled.";
+const ASYNC_OFF_TEXT = "Master mode needs background work. This session has no background job manager.";
 
 function stubTool(name: string): AgentTool {
 	return {
@@ -89,10 +90,10 @@ describe("InteractiveMode master mode", () => {
 	let modelRegistry: ModelRegistry;
 	let streamFn: StreamFn;
 	let streamCalls: number;
-	const opened: { session: AgentSession; mode: InteractiveMode; jobs?: AsyncJobManager }[] = [];
+	const opened: { session: AgentSession; mode: InteractiveMode; term: ModeTerminal; jobs?: AsyncJobManager }[] = [];
 
 	beforeAll(async () => {
-		await initTheme();
+		initTheme();
 		tempDir = TempDir.createSync("@pi-master-mode-");
 		authStorage = createInMemoryAuthStorage();
 		modelRegistry = new ModelRegistry(authStorage);
@@ -117,8 +118,10 @@ describe("InteractiveMode master mode", () => {
 	});
 
 	afterEach(async () => {
-		for (const { session, mode, jobs } of opened.splice(0)) {
+		for (const { session, mode, term, jobs } of opened.splice(0)) {
 			mode.stop();
+			await mode.shell.stop();
+			term.dispose();
 			await session.dispose();
 			await jobs?.dispose();
 		}
@@ -155,8 +158,9 @@ describe("InteractiveMode master mode", () => {
 			createVibeTools: () => VIBE_TOOL_NAMES.map(stubTool),
 			asyncJobManager: jobs,
 		});
-		const mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, new EventBus());
-		opened.push({ session, mode, jobs });
+		const term = createModeTerminal();
+		const mode = new InteractiveMode(session, "test", undefined, undefined, undefined, new EventBus(), term.frame);
+		opened.push({ session, mode, term, jobs });
 		return { session, mode };
 	}
 
@@ -175,19 +179,18 @@ describe("InteractiveMode master mode", () => {
 		const { session, mode } = open();
 		await mode.init({ suppressWelcomeIntro: true });
 		const status = vi.spyOn(mode, "showStatus");
-		const statusLine = vi.spyOn(mode.statusLine, "setMasterModeStatus");
 
 		await mode.handleMasterModeCommand();
 		expect(mode.masterModeEnabled).toBe(true);
 		expect(session.getMasterModeState()).toEqual({ enabled: true });
 		expect(status.mock.calls.at(-1)?.[0]).toStartWith("Master mode on:");
-		expect(statusLine).toHaveBeenLastCalledWith({ enabled: true });
+		expect(mode.statusLine.facts().master).toBe(true);
 
 		await mode.handleMasterModeCommand();
 		expect(mode.masterModeEnabled).toBe(false);
 		expect(session.getMasterModeState()).toBeUndefined();
 		expect(status).toHaveBeenLastCalledWith("Master mode off.");
-		expect(statusLine).toHaveBeenLastCalledWith(null);
+		expect(mode.statusLine.facts().master).toBeFalsy();
 
 		expect(savedFlags(session)).toEqual([true, false]);
 	});
@@ -392,7 +395,7 @@ describe("InteractiveMode master mode", () => {
 			[
 				"paused plan",
 				mode => void (mode.planModePaused = true),
-				"Plan mode is paused — run /plan again to fully exit.",
+				"Plan mode is paused. Use /plan to disable it first.",
 			],
 			["vibe", async mode => void (await mode.handleVibeModeCommand()), "Exit vibe mode first."],
 		];
@@ -459,34 +462,25 @@ describe("InteractiveMode master mode", () => {
 		});
 	});
 
-	describe("entry needs background work", () => {
-		const cases: [string, Parameters<typeof open>[0]][] = [
-			["async.enabled is off", { settings: { "async.enabled": false } }],
-			["the session has no async job manager", { jobs: false }],
-		];
-		for (const [name, options] of cases) {
-			it(`is refused when ${name}`, async () => {
-				const { session, mode } = open(options);
-				await mode.init({ suppressWelcomeIntro: true });
-				const warn = vi.spyOn(mode, "showWarning");
+	it("refuses entry when the session has no async job manager", async () => {
+		const { session, mode } = open({ jobs: false });
+		await mode.init({ suppressWelcomeIntro: true });
+		const warn = vi.spyOn(mode, "showWarning");
 
-				await mode.handleMasterModeCommand();
+		await mode.handleMasterModeCommand();
 
-				expect(warn).toHaveBeenCalledWith(ASYNC_OFF_TEXT);
-				expect(mode.masterModeEnabled).toBe(false);
-				expect(savedFlags(session)).toEqual([]);
-			});
-		}
+		expect(warn).toHaveBeenCalledWith(ASYNC_OFF_TEXT);
+		expect(mode.masterModeEnabled).toBe(false);
+		expect(savedFlags(session)).toEqual([]);
 	});
 
 	it("refuses a reset loop under master mode and disables the loop", async () => {
+		const { mode } = open();
+		await mode.init({ suppressWelcomeIntro: true });
 		vi.useFakeTimers();
 		try {
-			const { mode } = open();
-			await mode.init({ suppressWelcomeIntro: true });
-			mode.ui.requestRender = vi.fn();
 			vi.spyOn(mode, "addMessageToChat").mockReturnValue([]);
-			vi.spyOn(mode, "ensureLoadingAnimation").mockImplementation(() => {});
+			vi.spyOn(mode, "ensureWorkingRow").mockImplementation(() => {});
 			cfgLoopMode.set(settings, "reset");
 			await mode.handleMasterModeCommand();
 			mode.loopModeEnabled = true;
@@ -542,7 +536,7 @@ describe("InteractiveMode master mode", () => {
 		});
 
 		const refusals: [string, Parameters<typeof open>[0], (mode: InteractiveMode) => void, boolean, string][] = [
-			["async.enabled is off", { settings: { "async.enabled": false } }, () => {}, false, ASYNC_OFF_TEXT],
+			["the session has no async job manager", { jobs: false }, () => {}, false, ASYNC_OFF_TEXT],
 			["plan mode is on", {}, mode => void (mode.planModeEnabled = true), false, "Exit plan mode first."],
 			["--plan-yolo starts plan mode", {}, () => {}, true, "Master mode stays off: --plan-yolo starts plan mode."],
 		];

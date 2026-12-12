@@ -180,6 +180,7 @@ export async function countApiKeySelections(
  * Callers restore the key mock with `vi.restoreAllMocks()` and close `store`.
  */
 export async function createRoutingStorage(args: {
+	store?: SqliteAuthCredentialStore;
 	credentials: readonly OAuthCredentials[];
 	usageByAccount: ReadonlyMap<string, UsageReport>;
 	accountPolicies?: AuthAccountPolicies;
@@ -204,7 +205,7 @@ export async function createRoutingStorage(args: {
 		if (!credential?.accountId) return null;
 		return { apiKey: `api-${credential.accountId}`, newCredentials: credential };
 	});
-	const store = new SqliteAuthCredentialStore(new Database(":memory:"));
+	const store = args.store ?? new SqliteAuthCredentialStore(new Database(":memory:"));
 	const authStorage = new AuthStorage(store, {
 		usageProviderResolver: provider => (provider === "openai-codex" ? usageProvider : undefined),
 		rankingStrategyResolver: provider => {

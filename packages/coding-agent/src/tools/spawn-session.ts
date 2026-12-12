@@ -1,11 +1,12 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
-import type { AgentTool, AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
+import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
+import { ToolError } from "./tool-errors";
 import { prompt } from "@oh-my-pi/pi-utils";
 import spawnSessionDescription from "../prompts/tools/spawn-session.md" with { type: "text" };
 import type { ToolSession } from ".";
+import { earlierCalls, everyCall } from "./earlier-calls";
 
 const spawnSessionSchema = type({
 	mode: type("'fresh' | 'fork' | 'fork_handoff' | 'handoff_summary' | 'plan'").describe(
@@ -40,15 +41,22 @@ export class SpawnSessionTool implements AgentTool<typeof spawnSessionSchema> {
 	readonly parameters = spawnSessionSchema;
 	readonly strict = true;
 	readonly intent = "omit" as const;
-	// Parallel calls run one after another, so each task gets its own dialog and setup in request order.
-	readonly concurrency = "exclusive" as const;
 	readonly #session: ToolSession;
 
 	constructor(session: ToolSession) {
 		this.#session = session;
 	}
 
-	async execute(_toolCallId: string, params: SpawnSessionInput, signal?: AbortSignal): Promise<AgentToolResult> {
+	async execute(
+		_toolCallId: string,
+		params: SpawnSessionInput,
+		signal?: AbortSignal,
+		_onUpdate?: AgentToolUpdateCallback,
+		context?: AgentToolContext,
+	): Promise<AgentToolResult> {
+		// Wait for earlier dialogs and session setup in this batch before starting the next one.
+		const earlier = earlierCalls(context, signal, everyCall);
+		if (earlier) await earlier;
 		const handler = this.#session.peekSpawnHandler?.();
 		if (!handler) throw new ToolError("Spawning a session needs the interactive TUI.");
 		const text = params.text?.trim() ?? "";

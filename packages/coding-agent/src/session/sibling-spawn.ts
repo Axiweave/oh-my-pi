@@ -6,16 +6,18 @@
  */
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ToolResultMessage } from "@oh-my-pi/pi-ai";
-import type { AskToolDetails } from "@oh-my-pi/pi-tui/tools/ask";
-import { writeTerminalSequence } from "@oh-my-pi/pi-tui/terminal";
-import { wrapTmuxPassthroughIfNeeded } from "@oh-my-pi/pi-tui/tmux";
+import { hasMultiplexerSession } from "@oh-my-pi/pi-tui/driver/mux/detect";
+import { wrapTmuxPassthrough } from "@oh-my-pi/pi-tui/driver/mux/tmux";
+import { writeTerminalSequence } from "@oh-my-pi/pi-tui/driver/session";
 import { logger, ptree } from "@oh-my-pi/pi-utils";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Settings } from "../config/settings";
 import { quoteOscArg } from "../utils/external-editor";
-import { createSessionWorktree, freeBranchName, removeSessionWorktree, type SessionWorktree } from "./session-worktree";
+import type { SessionWorktree } from "../worktree/backend";
+import { readOvnfsRecords } from "../worktree/ovnfs-records";
+import { createSessionWorktree, freeBranchName, removeSessionWorktree } from "./session-worktree";
 
 export type SpawnMode = "fresh" | "fork" | "fork_handoff" | "handoff_summary";
 
@@ -293,11 +295,8 @@ export async function publishState(state: "working" | "idle", work?: string, tur
 
 /** Tell the Emacs that shows this session that zmx session `name` exists (OSC 52 `e`). */
 export function writeSpawnAnnouncement(name: string): void {
-	writeTerminalSequence(
-		wrapTmuxPassthroughIfNeeded(
-			`\x1b]52;e;${quoteOscArg("omp-ade-session-spawn-announce")} ${quoteOscArg(name)}\x1b\\`,
-		),
-	);
+	const announcement = `\x1b]52;e;${quoteOscArg("omp-ade-session-spawn-announce")} ${quoteOscArg(name)}\x1b\\`;
+	writeTerminalSequence(hasMultiplexerSession("tmux", Bun.env) ? wrapTmuxPassthrough(announcement) : announcement);
 }
 
 /**
@@ -316,7 +315,7 @@ export function spawnWindowShouldClose(messages: readonly AgentMessage[]): boole
 			if (block.name === "spawn_session") return true;
 			if (block.name !== "ask") continue;
 			const result = messages.find(
-				(m, k): m is ToolResultMessage<AskToolDetails | undefined> =>
+				(m, k): m is ToolResultMessage<{ chatRedirect?: boolean } | undefined> =>
 					k > i && m.role === "toolResult" && m.toolCallId === block.id,
 			);
 			return result !== undefined && !result.isError && !result.details?.chatRedirect;
@@ -354,11 +353,12 @@ export function worktreeLabels(wt: SessionWorktree): ZmxLabels {
 		"oa-wt-branch": wt.branch,
 		"oa-wt-base": wt.baseCommit,
 		"oa-wt-source": wt.sourceCwd,
+		...(wt.ovnfs && { "oa-wt-ovnfs": wt.ovnfs.created }),
 	};
 }
 
-/** The spawned worktree, only when all four `oa-wt-*` labels are present. */
-export function worktreeFromLabels(labels: ZmxLabels): SessionWorktree | undefined {
+/** Match an ovnfs label to the original checkout. Never take its executable from a label. */
+export async function worktreeFromLabels(labels: ZmxLabels): Promise<SessionWorktree | undefined> {
 	const wtPath = labels["oa-wt-path"];
 	const branch = labels["oa-wt-branch"];
 	const baseCommit = labels["oa-wt-base"];
@@ -366,5 +366,9 @@ export function worktreeFromLabels(labels: ZmxLabels): SessionWorktree | undefin
 	if (wtPath === undefined || branch === undefined || baseCommit === undefined || sourceCwd === undefined) {
 		return undefined;
 	}
-	return { path: wtPath, branch, baseCommit, sourceCwd, keptChanges: true };
+	const worktree = { path: wtPath, branch, baseCommit, sourceCwd, keptChanges: true };
+	const created = labels["oa-wt-ovnfs"];
+	if (created === undefined) return worktree;
+	const ovnfs = (await readOvnfsRecords()).find(row => !row.removed && row.root === wtPath && row.created === created);
+	return ovnfs ? { ...worktree, ovnfs } : undefined;
 }

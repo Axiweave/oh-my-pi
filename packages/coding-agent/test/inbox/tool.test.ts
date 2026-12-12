@@ -20,7 +20,7 @@ import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { SessionInboxTool, type SessionInboxInput } from "@oh-my-pi/pi-coding-agent/tools/session-inbox";
-import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
+import { ToolError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
 
 /** mulberry32: small, fixed-seed PRNG so a failing case reproduces. */
 function rng(seed: number): () => number {

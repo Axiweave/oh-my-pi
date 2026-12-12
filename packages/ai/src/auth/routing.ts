@@ -53,8 +53,12 @@ function compareHard(left: Ranked, right: Ranked, planGated: boolean): number {
 		return leftUntil === rightUntil ? 0 : leftUntil - rightUntil;
 	}
 	if (planGated && left.planPriority !== right.planPriority) return left.planPriority - right.planPriority;
+	// A requested tier outranks reserve and overage, but not a block or a plan requirement.
+	const offersTier = Number(right.serviceTierOffered === true) - Number(left.serviceTierOffered === true);
+	if (offersTier !== 0) return offersTier;
 	const leftOut = left.inReserve || left.allowanceSpent;
-	return leftOut === (right.inReserve || right.allowanceSpent) ? 0 : leftOut ? 1 : -1;
+	if (leftOut !== (right.inReserve || right.allowanceSpent)) return leftOut ? 1 : -1;
+	return Number(left.serviceTierOffered === false) - Number(right.serviceTierOffered === false);
 }
 
 /** Split hard-sorted `candidates` into runs that tie on every hard check. */

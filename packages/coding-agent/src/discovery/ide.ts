@@ -14,7 +14,7 @@
 import * as path from "node:path";
 import { logger, tryParseJson } from "@oh-my-pi/pi-utils";
 import { registerProvider } from "../capability";
-import { invalidate, readDir, readFile } from "../capability/fs";
+import { invalidate, readDirEntries, readFile } from "../capability/fs";
 import { type MCPServer, mcpCapability } from "../capability/mcp";
 import type { LoadContext, LoadResult } from "../capability/types";
 import { createSourceMeta } from "./helpers";
@@ -53,9 +53,8 @@ async function load(ctx: LoadContext): Promise<LoadResult<MCPServer>> {
 	let firstPidless: MCPServer | undefined;
 
 	const ideDir = path.join(ctx.home, ".omp", "ide");
-	// readDir returns [] when the directory is absent.
 	invalidate(ideDir);
-	const names = (await readDir(ideDir)).sort();
+	const names = (await readDirEntries(ideDir)).map(entry => entry.name).sort();
 
 	for (const name of names) {
 		const filePath = path.join(ideDir, name);

@@ -4,10 +4,11 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { installLegacyPiSpecifierShim } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat";
 import { SelectorController } from "@oh-my-pi/pi-coding-agent/modes/controllers/selector-controller";
 import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
-import type { Component } from "@oh-my-pi/pi-tui";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { firstOfKind } from "../../src/modes/controllers/selector-views";
+import { initTheme } from "../../src/ui/theme/service";
+import { createModeTerminal } from "../helpers/mode-terminal";
 
-await initTheme();
+initTheme();
 const model = buildModel({
 	id: "compat-picker-model",
 	name: "Compatibility Picker Model",
@@ -20,11 +21,13 @@ const model = buildModel({
 	contextWindow: 128_000,
 	maxTokens: 1024,
 });
-const editor: Component = { render: () => [] };
-let overlay: Component | undefined;
-let focus: Component = editor;
+const terminal = createModeTerminal({ columns: 160, rows: 40 });
+const { shell, composer } = terminal.frame;
 const session = {
 	model,
+	configuredThinkingLevel: () => undefined,
+	autoResolvedThinkingLevel: () => undefined,
+	effectiveServiceTier: () => undefined,
 	getContextUsage: () => ({ tokens: 0 }),
 	getRoleModelCycle: () => undefined,
 	modelRegistry: {
@@ -39,35 +42,29 @@ const ctx = {
 	settings: Settings.isolated({}),
 	session,
 	viewSession: session,
-	keybindings: { getKeys: () => ["Alt+P"], getDisplayString: () => "Alt+P" },
-	editor,
-	editorContainer: { children: [editor] },
-	ui: {
-		terminal: { rows: 40 },
-		requestRender: () => {},
-		setFocus: (component: Component) => {
-			focus = component;
-		},
-		showOverlay: (component: Component) => {
-			overlay = component;
-			return {
-				hide: () => {
-					overlay = undefined;
-				},
-			};
-		},
-	},
+	keybindings: { keysFor: () => ["alt+p"] },
+	shell,
 } as unknown as InteractiveModeContext;
 const controller = new SelectorController(ctx);
 
-// Bun.plugin registrations are process-global. Install the real compatibility
-// shim before the first picker open, without preloading either model overlay.
-installLegacyPiSpecifierShim();
-controller.showModelSelector({ temporaryOnly: true });
-assert.ok(overlay, "the picker must open with the compatibility shim installed");
-assert.match(Bun.stripANSI(overlay.render(160).join("\n")), /test\/compat-picker-model/);
-assert.equal(focus, overlay);
-overlay.handleInput?.("\x1b");
-assert.equal(overlay, undefined, "Escape must dismiss the picker");
-assert.equal(focus, editor, "Escape must return keyboard focus to the editor");
+try {
+	await terminal.start();
+	// Bun.plugin registrations are process-global. Install the real shim before opening the picker.
+	installLegacyPiSpecifierShim();
+	controller.showModelSelector({ temporaryOnly: true });
+	const overlay = shell.overlays.top();
+	assert.ok(overlay, "the picker must open with the compatibility shim installed");
+	await shell.nextFrame();
+	assert.match(terminal.screen().join("\n"), /test\/compat-picker-model/);
+	const picker = firstOfKind(overlay.node, "picker");
+	assert.equal(picker.kind, "picker");
+	assert.equal(shell.focused(), picker);
+	terminal.press("escape");
+	await terminal.settle();
+	assert.equal(shell.overlays.top(), undefined, "Escape must dismiss the picker");
+	assert.equal(shell.focused(), composer.field, "Escape must return keyboard focus to the editor");
+} finally {
+	await shell.stop();
+	terminal.dispose();
+}
 process.stdout.write("picker opened and dismissed\n");

@@ -8,6 +8,7 @@ import { hookCapability } from "@oh-my-pi/pi-coding-agent/capability/hook";
 import { instructionCapability } from "@oh-my-pi/pi-coding-agent/capability/instruction";
 import { promptCapability } from "@oh-my-pi/pi-coding-agent/capability/prompt";
 import { ruleCapability } from "@oh-my-pi/pi-coding-agent/capability/rule";
+import { skillCapability } from "@oh-my-pi/pi-coding-agent/capability/skill";
 import { slashCommandCapability } from "@oh-my-pi/pi-coding-agent/capability/slash-command";
 import { toolCapability } from "@oh-my-pi/pi-coding-agent/capability/tool";
 import type { LoadOptions } from "@oh-my-pi/pi-coding-agent/capability/types";
@@ -59,9 +60,9 @@ describe("discovery ignores git ignore rules", () => {
 
 	// Plugin packages live inside the ignored repo so the ignore rules cover them too.
 	const registerClaudePlugin = async (pluginPath: string): Promise<LoadOptions<unknown>> => {
-		const entry = { scope: "user", installPath: pluginPath, version: "1.0.0" };
+		const entry = { scope: "project", installPath: pluginPath, version: "1.0.0" };
 		const registry = { version: 2, plugins: { "fixture@market": [entry] } };
-		await Bun.write(path.join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify(registry));
+		await Bun.write(path.join(project, ".omp", "plugins", "installed_plugins.json"), JSON.stringify(registry));
 		return {};
 	};
 	// Explicit-only roots keep extension roots from other tests or disk config out of this load.
@@ -91,7 +92,6 @@ describe("discovery ignores git ignore rules", () => {
 			file: ".claude/commands/deploy.md",
 			content: COMMAND,
 		},
-		{ capability: slashCommandCapability.id, provider: "codex", file: ".codex/commands/deploy.md", content: COMMAND },
 		{
 			capability: slashCommandCapability.id,
 			provider: "opencode",
@@ -114,6 +114,12 @@ describe("discovery ignores git ignore rules", () => {
 		},
 		// Other file-scanned surfaces.
 		{
+			capability: skillCapability.id,
+			provider: "codex",
+			file: ".codex/skills/deploy/SKILL.md",
+			content: "---\nname: deploy\ndescription: Deploy the project\n---\nDeploy it.\n",
+		},
+		{
 			capability: ruleCapability.id,
 			provider: "native",
 			file: ".omp/rules/style.md",
@@ -126,7 +132,7 @@ describe("discovery ignores git ignore rules", () => {
 			file: ".omp/instructions/ts.md",
 			content: "---\napplyTo: '**/*.ts'\n---\nUse strict mode.\n",
 		},
-		{ capability: hookCapability.id, provider: "claude", file: ".claude/hooks/pre/bash.sh", content: "#!/bin/sh\n" },
+		{ capability: hookCapability.id, provider: "native", file: ".omp/hooks/pre/bash.sh", content: "#!/bin/sh\n" },
 		{
 			capability: toolCapability.id,
 			provider: "native",

@@ -17,10 +17,9 @@ import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { FORK_START_REMINDER_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/session/fork-start-reminder";
 import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import type { Component } from "@oh-my-pi/pi-tui";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import type { TranscriptBlock } from "../src/ui/shell";
 import { setAgentDir, TempDir, __resetDirsFromEnvForTests } from "@oh-my-pi/pi-utils";
-import { createInteractiveModeContext } from "./helpers/interactive-mode-context";
+import { createInteractiveModeContext, renderTranscript } from "./helpers/interactive-mode-context";
 
 let tempDir: TempDir;
 let authStorage: AuthStorage;
@@ -29,7 +28,6 @@ let session: AgentSession | undefined;
 beforeAll(async () => {
 	resetSettingsForTest();
 	await Settings.init({ inMemory: true });
-	await initTheme();
 });
 
 afterAll(() => {
@@ -90,19 +88,16 @@ describe("fork start reminder notice in the live transcript", () => {
 			initialChatRendered: true,
 		});
 		const helpers = new UiHelpers(ctx);
-		// Records the components each reminder or prompt paint adds, and whether the turn was running.
-		const reminderPaints: Array<{ added: Component[]; streaming: boolean }> = [];
-		const promptPaints: Component[][] = [];
+		const reminderPaints: Array<{ added: TranscriptBlock[]; streaming: boolean }> = [];
+		const promptPaints: TranscriptBlock[][] = [];
 		ctx.addMessageToChat = (message, options) => {
-			const before = new Set(ctx.chatContainer.children);
-			const result = helpers.addMessageToChat(message, options);
-			const added = ctx.chatContainer.children.filter(child => !before.has(child));
+			const added = helpers.addMessageToChat(message, options);
 			if (message.role === "custom" && message.customType === FORK_START_REMINDER_CUSTOM_TYPE) {
 				reminderPaints.push({ added, streaming: session?.isStreaming === true });
 			} else if (message.role === "user") {
 				promptPaints.push(added);
 			}
-			return result;
+			return added;
 		};
 		ctx.renderSessionContext = helpers.renderSessionContext.bind(helpers);
 		ctx.renderSessionContextIncrementally = helpers.renderSessionContextIncrementally.bind(helpers);
@@ -116,7 +111,7 @@ describe("fork start reminder notice in the live transcript", () => {
 		// One live paint, during the turn, adding exactly one component: the notice.
 		expect(reminderPaints.map(paint => [paint.streaming, paint.added.length])).toEqual([[true, 1]]);
 		const liveNotice = reminderPaints[0]!.added[0]!;
-		const children = ctx.chatContainer.children;
+		const children = ctx.shell.transcript.blocks();
 		expect(children.filter(child => child === liveNotice)).toHaveLength(1);
 		// The notice sits before the prompt it was sent with.
 		const livePrompt = promptPaints.at(-1)?.[0];
@@ -127,14 +122,9 @@ describe("fork start reminder notice in the live transcript", () => {
 			.filter(entry => entry.type === "custom_message" && entry.customType === FORK_START_REMINDER_CUSTOM_TYPE);
 		expect(savedReminders).toHaveLength(1);
 
-		const liveComponents = [...children];
-		reminderPaints.length = 0;
 		await ctx.renderInitialMessages();
 
-		// The replay rebuilt the chat from the saved session and holds exactly one notice.
-		const replayed = ctx.chatContainer.children;
-		expect(replayed.some(child => liveComponents.includes(child))).toBe(false);
-		const replayNotices = reminderPaints.flatMap(paint => paint.added).filter(child => replayed.includes(child));
-		expect(replayNotices).toHaveLength(1);
+		// The replay may reuse the live block. Only one notice can be visible.
+		expect(renderTranscript(ctx).filter(row => row.includes("Fork reminder"))).toHaveLength(1);
 	});
 });

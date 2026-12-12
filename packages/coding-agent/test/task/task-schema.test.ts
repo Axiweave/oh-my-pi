@@ -1,75 +1,50 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { TaskTool, taskSchema } from "@oh-my-pi/pi-coding-agent/task";
-import { loadBundledAgents, parseAgent } from "@oh-my-pi/pi-coding-agent/task/agents";
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { getTaskSchema } from "@oh-my-pi/pi-coding-agent/task/types";
-import { isBundledSeance, seanceTaskSchemaFields } from "@oh-my-pi/pi-coding-agent/task/seance";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { isRecord } from "@oh-my-pi/pi-utils";
+import { mockDiscovery, taskSession } from "../helpers/Ucodingagen10";
 
 let taskSchemaSessionIndex = 0;
 
-function createSession(
-	options: { parentSpawns?: string; disabledAgents?: string[]; planMode?: boolean } = {},
-): ToolSession {
-	return {
-		cwd: `/tmp/task-schema-${taskSchemaSessionIndex++}`,
-		hasUI: false,
-		settings: Settings.isolated({
-			"task.isolation.enabled": false,
-			"task.batch": false,
-			"task.disabledAgents": options.disabledAgents ?? [],
-		}),
-		getSessionFile: () => null,
-		getSessionSpawns: () => options.parentSpawns ?? "*",
-		getPlanModeState: () => (options.planMode ? { enabled: true } : undefined),
-	} as unknown as ToolSession;
+function createSession(settings?: Record<string, unknown>) {
+	return taskSession(
+		{ "task.isolation.enabled": false, "task.batch": false, ...settings },
+		{
+			cwd: `/tmp/task-schema-${taskSchemaSessionIndex++}`,
+		},
+	);
 }
 
-const bundledSeance = loadBundledAgents().find(agent => agent.name === "seance")!;
+function toolFor(settings?: Record<string, unknown>) {
+	mockDiscovery([]);
+	return TaskTool.create(createSession(settings));
+}
+
 // Contract: the single-spawn schema (`task.batch: false`; the exported
 // `taskSchema` instance) carries no batch fields while accepting a caller
-// `model`, `outputSchema`, and its validation mode. The batch shape (`tasks[]` + shared
+// `outputSchema` and its validation mode. The batch shape (`tasks[]` + shared
 // `context`) is gated by the `task.batch` setting (default on, covered by
 // test/task/task-batch.test.ts).
 
 describe("task schema (single-spawn)", () => {
-	it("requires task", () => {
-		const parsed = taskSchema({ agent: "scout", solutionSpace: "c" });
-		expect(parsed instanceof type.errors).toBe(true);
-	});
-
-	it.each([false, true])("advertises taskFile only while task.file is on (batch=%s)", batchEnabled => {
+	it.each([false, true])("advertises only the source task.steps selects (batch=%s)", batchEnabled => {
 		// Enabled first: the disabled schema must not reuse the enabled one from the cache.
-		for (const file of [true, false]) {
-			const schema = getTaskSchema({ batchEnabled, isolationEnabled: false, structured: false, file });
-			const item = {
-				taskFile: "local://assignment.md",
-				model: "mock/file-worker",
-				solutionSpace: "one defined change",
-			};
+		for (const steps of [true, false]) {
+			const schema = getTaskSchema({ batchEnabled, isolationEnabled: false, structured: false, steps });
+			const item = steps
+				? { steps: ["Add the parser.", "Wire it in."], solutionSpace: "one defined change" }
+				: { task: "Add the parser.", solutionSpace: "one defined change" };
 			const parsed = schema(batchEnabled ? { context: "shared context", tasks: [item] } : item);
+			if (parsed instanceof type.errors) throw new Error(parsed.summary);
+			expect(parsed).toMatchObject(batchEnabled ? { tasks: [item] } : item);
 			const wire = schema.toJsonSchema();
 			const tasks = isRecord(wire.properties) ? wire.properties.tasks : undefined;
 			const itemWire = batchEnabled && isRecord(tasks) ? tasks.items : wire;
 			if (!isRecord(itemWire)) throw new Error("Expected an object schema for task input");
-			if (file) {
-				if (parsed instanceof type.errors) throw new Error(parsed.summary);
-				expect(parsed).toMatchObject(
-					batchEnabled
-						? { tasks: [{ taskFile: item.taskFile, model: item.model }] }
-						: { taskFile: item.taskFile, model: item.model },
-				);
-				expect(itemWire.required).not.toContain("task");
-				expect(itemWire.properties).toHaveProperty("model");
-			} else {
-				expect(parsed instanceof type.errors).toBe(true);
-				expect(itemWire.properties).not.toHaveProperty("taskFile");
-				expect(itemWire.required).toContain("task");
-			}
+			expect(itemWire.required).toContain(steps ? "steps" : "task");
+			expect(itemWire.properties).not.toHaveProperty(steps ? "task" : "steps");
 		}
 	});
 
@@ -113,156 +88,6 @@ describe("task schema (single-spawn)", () => {
 			expect("context" in parsed).toBe(false);
 			expect("schema" in parsed).toBe(false);
 		}
-	});
-});
-
-describe("task schema seance fields", () => {
-	it("accepts source and model selectors in every flat/batch isolation mode", () => {
-		for (const batchEnabled of [false, true]) {
-			for (const isolationEnabled of [false, true]) {
-				const schema = getTaskSchema({
-					batchEnabled,
-					isolationEnabled,
-					evalToolsEnabled: false,
-					seanceFields: seanceTaskSchemaFields,
-				});
-				const modelSelector = batchEnabled
-					? ["anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-4-5"]
-					: "anthropic/claude-sonnet-4-5";
-				const item = {
-					agent: "seance",
-					task: "Read historical context.",
-					solutionSpace: "focused read-only inspection",
-					sourceSession: "/sessions/source.jsonl",
-					model: modelSelector,
-					...(isolationEnabled ? { isolated: false } : {}),
-				};
-				const parsed = schema(batchEnabled ? { context: "shared context", tasks: [item] } : { ...item });
-				expect(parsed instanceof type.errors).toBe(false);
-				if (parsed instanceof type.errors) continue;
-				if (!parsed || typeof parsed !== "object") {
-					expect(parsed).toBeTruthy();
-					continue;
-				}
-				let parsedItem: unknown = parsed;
-				if (batchEnabled) {
-					if (!("tasks" in parsed) || !Array.isArray(parsed.tasks)) {
-						expect(parsed).toHaveProperty("tasks");
-						continue;
-					}
-					parsedItem = parsed.tasks[0];
-				}
-				expect(parsedItem).toMatchObject({
-					sourceSession: "/sessions/source.jsonl",
-					model: modelSelector,
-				});
-			}
-		}
-	});
-	it("omits the seance source field when seance is not enabled", () => {
-		for (const batchEnabled of [false, true]) {
-			for (const isolationEnabled of [false, true]) {
-				const schema = getTaskSchema({ batchEnabled, isolationEnabled });
-				expect(JSON.stringify(schema.toJsonSchema())).not.toContain('"sourceSession"');
-			}
-		}
-	});
-
-	it("advertises fields only when bundled seance is spawnable", async () => {
-		const discovery = vi
-			.spyOn(discoveryModule, "discoverAgents")
-			.mockResolvedValue({ agents: [bundledSeance], projectAgentsDir: null });
-
-		const allowed = await TaskTool.create(createSession({ parentSpawns: "task,seance" }));
-		expect(JSON.stringify(allowed.parameters.toJsonSchema())).toContain('"sourceSession"');
-
-		const policyDenied = await TaskTool.create(createSession({ parentSpawns: "task" }));
-		expect(JSON.stringify(policyDenied.parameters.toJsonSchema())).not.toContain('"sourceSession"');
-
-		const agentDisabled = await TaskTool.create(
-			createSession({ parentSpawns: "task,seance", disabledAgents: ["seance"] }),
-		);
-		expect(JSON.stringify(agentDisabled.parameters.toJsonSchema())).not.toContain('"sourceSession"');
-
-		discovery.mockResolvedValue({ agents: [], projectAgentsDir: null });
-		const absentFromCatalogue = await TaskTool.create(createSession({ parentSpawns: "task,seance" }));
-		expect(JSON.stringify(absentFromCatalogue.parameters.toJsonSchema())).not.toContain('"sourceSession"');
-
-		const customSeance = parseAgent(
-			"project-seance.md",
-			`---
-name: seance
-description: Custom historical agent.
----
-Custom prompt.`,
-			"project",
-		);
-		expect(isBundledSeance(customSeance)).toBe(false);
-		discovery.mockResolvedValue({ agents: [customSeance], projectAgentsDir: null });
-		const overridden = await TaskTool.create(createSession({ parentSpawns: "task,seance" }));
-		expect(JSON.stringify(overridden.parameters.toJsonSchema())).not.toContain('"sourceSession"');
-	});
-
-	it("hides seance fields, listing, and guidance in plan mode", async () => {
-		vi.spyOn(discoveryModule, "discoverAgents").mockResolvedValue({
-			agents: [bundledSeance],
-			projectAgentsDir: null,
-		});
-		const planMode = await TaskTool.create(createSession({ parentSpawns: "task,seance", planMode: true }));
-		const planSchema = JSON.stringify(planMode.parameters.toJsonSchema());
-		expect(planSchema).not.toContain('"sourceSession"');
-		expect(planSchema).not.toContain("seance");
-		expect(planMode.description).not.toContain("seance");
-		expect(planMode.description).not.toContain("Historical consults");
-
-		const ordinary = await TaskTool.create(createSession({ parentSpawns: "task,seance" }));
-		const ordinarySchema = JSON.stringify(ordinary.parameters.toJsonSchema());
-		expect(ordinarySchema).toContain('"sourceSession"');
-		expect(ordinarySchema).toContain('"model"');
-		expect(ordinary.description).toContain("`seance`");
-		expect(ordinary.description).toContain("Historical consults");
-	});
-	afterEach(() => vi.restoreAllMocks());
-});
-
-describe("task spawn validation", () => {
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
-	async function executeText(params: unknown, agents: AgentDefinition[] = []): Promise<string> {
-		vi.spyOn(discoveryModule, "discoverAgents").mockResolvedValue({ agents, projectAgentsDir: null });
-		const tool = await TaskTool.create(createSession());
-		const result = await tool.execute("tool-call", params);
-		return result.content.find(part => part.type === "text")?.text ?? "";
-	}
-
-	it("defaults a missing agent to `task`", async () => {
-		// With no `agent`, execute() normalizes to the `task` default, so the
-		// failure is unknown-agent (none discovered), not missing-agent.
-		const text = await executeText({ task: "..." });
-		expect(text).toContain('Unknown agent "task"');
-	});
-
-	it("rejects a missing task", async () => {
-		const text = await executeText({ agent: "scout" });
-		expect(text).toContain("Missing `task`");
-	});
-	it("accepts a per-call model override for an ordinary task when seance fields are advertised", async () => {
-		const schema = getTaskSchema({
-			isolationEnabled: false,
-			batchEnabled: false,
-			seanceFields: seanceTaskSchemaFields,
-		});
-		const params = {
-			agent: "scout",
-			task: "Map the auth module.",
-			solutionSpace: "focused inspection",
-			model: "anthropic/claude-sonnet-4-5",
-		};
-		expect(schema(params) instanceof type.errors).toBe(false);
-		// Field validation passes, so the call reaches agent lookup, where no `scout` is discovered.
-		expect(await executeText(params, [bundledSeance])).toContain('Unknown agent "scout"');
 	});
 });
 
@@ -311,4 +136,58 @@ describe("five-level task effort", () => {
 			}
 		});
 	}
+});
+
+describe("task spawn validation", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	async function executeText(params: unknown, agents: AgentDefinition[] = []): Promise<string> {
+		mockDiscovery(agents);
+		const tool = await TaskTool.create(createSession());
+		const result = await tool.execute("tool-call", params);
+		return result.content.find(part => part.type === "text")?.text ?? "";
+	}
+
+	it("defaults a missing agent to `task`", async () => {
+		// With no `agent`, execute() normalizes to the `task` default, so the
+		// failure is unknown-agent (none discovered), not missing-agent.
+		const text = await executeText({ task: "..." });
+		expect(text).toContain('Unknown agent "task"');
+	});
+
+	it("rejects a missing task", async () => {
+		const text = await executeText({ agent: "scout" });
+		expect(text).toContain("Missing `task`");
+	});
+
+	it.each([
+		{
+			label: "both task and steps",
+			params: { agent: "scout", task: "Map auth.", steps: ["Map auth."] },
+			refusal: "takes `task` or `steps`, not both",
+		},
+		{ label: "empty steps", params: { agent: "scout", steps: [] }, refusal: "invalid `steps`" },
+		{ label: "a blank step", params: { agent: "scout", steps: ["Map auth.", "  "] }, refusal: "invalid `steps`" },
+	])("refuses $label", async ({ params, refusal }) => {
+		expect(await executeText({ ...params, solutionSpace: "c" })).toContain(refusal);
+	});
+
+	it("advertises per-call selectors and the enabled effort ladder", async () => {
+		const tool = await toolFor({ "task.enableEffort": true });
+		expect(tool.description).toContain("selector or ordered array");
+		for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+			expect(tool.description).toContain(`\`${level}\`:`);
+		}
+	});
+	it.each([
+		["permissive (default)", undefined, "default permissive"],
+		["strict", "strict", "default strict"],
+	] as const)("tells the model that subagents of a %s session inherit its schemaMode", async (_label, mode, line) => {
+		mockDiscovery([]);
+		const session = createSession({ "task.structured": true });
+		session.outputSchemaMode = mode;
+		expect((await TaskTool.create(session)).description).toContain(line);
+	});
 });

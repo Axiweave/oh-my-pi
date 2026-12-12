@@ -6,15 +6,15 @@ Plan title: {{planTitle}}
 Plan SHA-256: {{planHash}}
 Review round: {{round}}
 
-{{#if priorSummary}}
+{% if priorSummary %}
 Prior review summary:
 {{priorSummary}}
-{{/if}}
+{% endif %}
 
-{{#if priorFindings}}
+{% if priorFindings %}
 Prior blocking findings:
 {{priorFindings}}
-{{/if}}
+{% endif %}
 
 Read the canonical plan and the relevant repository files.
 Check the plan against the user request and repository rules.

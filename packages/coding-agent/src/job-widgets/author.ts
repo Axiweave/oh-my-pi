@@ -3,21 +3,12 @@
  * role (aliasing `smol`) with a forced `respond` call carrying the spec
  * schema, fed the job's brief and redacted output samples.
  */
-import { type AgentTelemetryConfig, instrumentedCompleteSimple, resolveTelemetry } from "@oh-my-pi/pi-agent-core";
-import type { Api, AssistantMessage, Model, UserMessage } from "@oh-my-pi/pi-ai";
-import { markPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { roleDefaultModels } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { formatBytes, prompt, truncate } from "@oh-my-pi/pi-utils";
-import { cyberAllowsModel } from "../config/cyber-mode";
-import type { ModelRegistry } from "../config/model-registry";
-import { getModelMatchPreferences, parseModelPattern, resolveModelRoleValue } from "../config/model-resolver";
-import { formatModelRoleAlias } from "../config/model-roles";
-import type { Settings } from "../config/settings";
 import { extractTextContent, extractToolCall, parseJsonPayload } from "../commit/utils";
 import systemPrompt from "../prompts/system/job-widget-system.md" with { type: "text" };
 import userPrompt from "../prompts/system/job-widget-user.md" with { type: "text" };
 import { CREDENTIAL_PATTERNS } from "../secrets/patterns";
-import type { CostGate } from "../session/cost-gate";
+import { completeSideRequest, type SideRequestOptions } from "../session/side-request";
 import type { JobWidgetSourceSample } from "./runtime";
 import { JOB_WIDGET_SPEC_SCHEMA, type JobWidgetSpec } from "./spec";
 import type { JobWidgetBrief } from "./types";
@@ -159,71 +150,23 @@ export function renderJobWidgetPrompt(request: JobWidgetAuthorRequest, redact: (
 	});
 }
 
-export interface ModelJobWidgetAuthorOptions {
-	settings: Settings;
-	modelRegistry: ModelRegistry;
-	/** The root session id, for session-sticky credentials and telemetry. */
-	sessionId: () => string | undefined;
-	telemetry?: () => AgentTelemetryConfig | undefined;
+/** The session plumbing of a `widget`-role request ({@link completeSideRequest}), plus the session's secret obfuscation. */
+export interface ModelJobWidgetAuthorOptions extends SideRequestOptions {
 	/** The session's secret obfuscation, when secret handling is on. */
 	obfuscate?: () => ((text: string) => string) | undefined;
-	/** Each completed request's assistant message, for usage accounting (purpose `job-widget`). */
-	onUsage?: (message: AssistantMessage) => void;
-	/** The session tree's current cost gate: refuses the request at the cap and adds its cost. */
-	costGate?: () => CostGate | undefined;
-}
-
-/**
- * The `widget` role's model with a usable credential: the role (configured,
- * or resolved like `smol`), then the built-in `smol` defaults. Job captions
- * use it too.
- */
-export async function resolveWidgetModel(
-	settings: Settings,
-	registry: ModelRegistry,
-	sessionId: string | undefined,
-	signal: AbortSignal,
-): Promise<Model<Api> | undefined> {
-	const available = registry.getAvailable();
-	const matchPreferences = getModelMatchPreferences(settings);
-	const candidates: Model<Api>[] = [];
-	const role = resolveModelRoleValue(formatModelRoleAlias("widget"), available, { settings, matchPreferences }).model;
-	if (role) candidates.push(role);
-	for (const pattern of roleDefaultModels().smol ?? []) {
-		const model = parseModelPattern(pattern, available, matchPreferences).model;
-		if (model) candidates.push(model);
-	}
-	for (const model of candidates) {
-		// Cyber mode covers the built-in `smol` defaults too; the role value is filtered on resolution.
-		if (!cyberAllowsModel(settings, model)) continue;
-		if (await registry.getApiKey(model, sessionId, { signal, skipMissing: true })) return model;
-	}
-	return undefined;
 }
 
 /** A {@link JobWidgetAuthor} backed by the `widget` model role. */
 export function createModelJobWidgetAuthor(options: ModelJobWidgetAuthorOptions): JobWidgetAuthor {
 	return async (request, signal) => {
-		const sessionId = options.sessionId();
-		const model = await resolveWidgetModel(options.settings, options.modelRegistry, sessionId, signal);
-		if (!model) return undefined;
-		const costGate = options.costGate?.();
-		costGate?.admit();
 		const obfuscate = options.obfuscate?.();
 		const redact = (text: string): string => redactWidgetSample(text, obfuscate);
-		const message: UserMessage = {
-			role: "user",
-			content: [{ type: "text", text: renderJobWidgetPrompt(request, redact) }],
-			timestamp: Date.now(),
-		};
-		// The system prompt and schema are the reusable prefix (cached by the provider). The job's
-		// samples never repeat, so a cache breakpoint on them would only bill a cache write.
-		markPerCallContextMessage(message);
-		const response = await instrumentedCompleteSimple(
-			model,
+		const response = await completeSideRequest(
+			options,
 			{
-				systemPrompt: [systemPrompt],
-				messages: [message],
+				role: "widget",
+				systemPrompt,
+				prompt: renderJobWidgetPrompt(request, redact),
 				tools: [
 					{
 						name: RESPOND_TOOL,
@@ -232,22 +175,13 @@ export function createModelJobWidgetAuthor(options: ModelJobWidgetAuthorOptions)
 						strict: false,
 					},
 				],
-			},
-			{
-				apiKey: options.modelRegistry.resolver(model, sessionId),
-				signal,
-				// Spec writing is formatting work; a forced tool call also rules out thinking on some providers.
-				disableReasoning: true,
 				maxTokens: MAX_SPEC_TOKENS,
 				toolChoice: { type: "tool", name: RESPOND_TOOL },
+				oneshotKind: "job_widget",
 			},
-			{ telemetry: resolveTelemetry(options.telemetry?.(), sessionId), oneshotKind: "job_widget" },
+			signal,
 		);
-		costGate?.record(response.usage.cost.total);
-		options.onUsage?.(response);
-		if (response.stopReason === "error" || response.stopReason === "aborted") {
-			throw new Error(response.errorMessage ?? `widget spec request ${response.stopReason}`);
-		}
+		if (!response) return undefined;
 		const call = extractToolCall(response, RESPOND_TOOL);
 		if (call) return call.arguments;
 		const text = extractTextContent(response);

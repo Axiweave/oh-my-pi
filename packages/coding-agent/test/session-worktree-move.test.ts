@@ -3,9 +3,15 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import { CombinedAutocompleteProvider } from "@oh-my-pi/pi-tui/autocomplete";
-import { Editor } from "@oh-my-pi/pi-tui/components/editor";
-import { defaultEditorTheme } from "../../tui/test/test-themes";
+import { paintNode } from "@oh-my-pi/pi-tui/term/paint";
+import { plainRows } from "@oh-my-pi/pi-tui/testing/cells";
+import { corpusEnvironment } from "@oh-my-pi/pi-tui/testing/corpus";
+import { PromptActionAutocompleteProvider } from "../src/autocomplete/prompt-actions";
+import { Composer } from "../src/ui/composer";
+import { WorktreeSelector } from "../src/ui/overlays/pickers/worktree-selector";
+import { mountOverlay } from "./helpers/overlay-terminal";
+import { typeKeys } from "./helpers/tcodingagen30-composer";
+import { settle } from "./ui/composer/harness";
 import { buildWorktreeMoveArgumentCompletions } from "../src/slash-commands/builtin-completions";
 import type { TuiSlashCommandRuntime } from "../src/slash-commands/types";
 import {
@@ -161,6 +167,38 @@ test("explicit resolution outside a Git checkout reports the repository requirem
 	}
 });
 
+test("worktree picker filters without accepting, shows escaped roots at 40 columns, and returns raw paths", () => {
+	const items = [
+		{ path: "/work/tree", label: "main" },
+		{ path: "/work/tree\u00a0 ", label: "feature" },
+	];
+	const picked: (string | undefined)[] = [];
+	const term = mountOverlay(
+		() =>
+			WorktreeSelector({
+				items,
+				matches: matchesWorktreeDestination,
+				done: path => picked.push(path),
+			}),
+		{ columns: 40 },
+	);
+	try {
+		term.type("FEAT");
+		term.render();
+		expect(term.screen().join("\n")).toContain("/work/tree\\u00a0\\u0020");
+		expect(picked).toEqual([]);
+		term.press("enter");
+		expect(picked).toEqual([items[1]!.path]);
+		term.type("missing");
+		term.press("enter");
+		expect(picked).toHaveLength(1);
+		term.press("escape");
+		expect(picked).toEqual([items[1]!.path, undefined]);
+	} finally {
+		term.dispose();
+	}
+});
+
 // Invariant: unrelated matches cannot hide the distinguishing parts of sibling paths.
 test("mixed-prefix worktree completion keeps siblings distinguishable in the editor", async () => {
 	const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-wtmove-completion-")));
@@ -184,6 +222,24 @@ test("mixed-prefix worktree completion keeps siblings distinguishable in the edi
 		);
 		const runtime = { ctx: { sessionManager: { getCwd: () => main } } } as unknown as TuiSlashCommandRuntime;
 		const complete = buildWorktreeMoveArgumentCompletions(runtime);
+		const open = async () => {
+			// Resolve the real filesystem lookup first. The composer then needs only its reactive turns.
+			const matches = await complete("");
+			const autocomplete = new PromptActionAutocompleteProvider(
+				[{ name: "wtmove", description: "Move", getArgumentCompletions: () => matches }],
+				main,
+				[],
+			);
+			const editor = new Composer({ autocomplete });
+			typeKeys(editor, "/wtmove ");
+			await settle();
+			const rows = () => {
+				// A selection change replaces the overlay. Paint the current one.
+				const popup = editor.node.children().find(child => child.kind === "overlay")!;
+				return plainRows(paintNode(corpusEnvironment("dark"), popup, 80).rows);
+			};
+			return { editor, rows };
+		};
 		expect(await complete("")).toBeNull();
 		await git("-C", main, "worktree", "add", "--detach", path.join(temp, "other"), "HEAD");
 		for (const length of [0, 32, 168]) {
@@ -191,26 +247,12 @@ test("mixed-prefix worktree completion keeps siblings distinguishable in the edi
 				path.join(temp, `siblings-${"x".repeat(length)}-${name}${length === 168 ? " " : ""}`),
 			);
 			for (const root of roots) await git("-C", main, "worktree", "add", "--detach", root, "HEAD");
-			const editor = new Editor(defaultEditorTheme);
-			editor.setAutocompleteProvider(
-				new CombinedAutocompleteProvider(
-					[{ name: "wtmove", description: "Move", getArgumentCompletions: complete }],
-					main,
-				),
-			);
-			editor.setText("/wtmove");
-			const updated = Promise.withResolvers<void>();
-			editor.onAutocompleteUpdate = () => {
-				if (editor.isShowingAutocomplete()) updated.resolve();
-			};
-			editor.handleInput(" ");
-			await updated.promise;
-			const rendered = Bun.stripANSI(editor.render(80).join("\n"));
+			const { editor, rows } = await open();
+			const rendered = rows().join("\n");
 			expect(rendered).toContain("alpha");
 			expect(rendered).toContain("beta");
-			editor.handleInput("\x1b[B");
-			editor.handleInput("\t");
-			expect(await resolveSessionWorktree(main, editor.getText().slice("/wtmove ".length))).toBe(roots[0]);
+			typeKeys(editor, "\x1b[B", "\t");
+			expect(await resolveSessionWorktree(main, editor.text().slice("/wtmove ".length))).toBe(roots[0]);
 			for (const root of roots) await git("-C", main, "worktree", "remove", root);
 		}
 		await git("-C", main, "worktree", "remove", path.join(temp, "other"));
@@ -228,29 +270,13 @@ test("mixed-prefix worktree completion keeps siblings distinguishable in the edi
 			const rows = new Set<string>();
 			const accepted = new Set<string>();
 			for (let index = 0; index < count; index++) {
-				const editor = new Editor(defaultEditorTheme);
-				editor.setAutocompleteProvider(
-					new CombinedAutocompleteProvider(
-						[{ name: "wtmove", description: "Move", getArgumentCompletions: complete }],
-						main,
-					),
-				);
-				editor.setText("/wtmove");
-				const shown = Promise.withResolvers<void>();
-				editor.onAutocompleteUpdate = () => {
-					if (editor.isShowingAutocomplete()) shown.resolve();
-				};
-				editor.handleInput(" ");
-				await shown.promise;
-				for (let step = 0; step < index; step++) editor.handleInput("\x1b[B");
-				const selectedRow = editor
-					.render(80)
-					.map(line => Bun.stripANSI(line))
-					.find(line => line.startsWith("> "));
+				const { editor, rows: render } = await open();
+				for (let step = 0; step < index; step++) typeKeys(editor, "\x1b[B");
+				const selectedRow = render().find(line => line.startsWith("❯ "));
 				expect(selectedRow).toBeDefined();
 				rows.add(selectedRow!);
-				editor.handleInput("\t");
-				const root = await resolveSessionWorktree(main, editor.getText().slice("/wtmove ".length));
+				typeKeys(editor, "\t");
+				const root = await resolveSessionWorktree(main, editor.text().slice("/wtmove ".length));
 				expect(root).toBeDefined();
 				accepted.add(root!);
 			}

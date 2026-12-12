@@ -40,8 +40,8 @@ While the mode is on, the guard runs before every main-agent tool call. A refuse
 | Call | Result |
 | --- | --- |
 | `task` | Allowed. `TaskTool` refuses a call that would run in the foreground. |
-| `bash` with `async: true` and no `name` | Allowed. |
-| `bash` without `async: true` | Refused (`foreground-bash`). |
+| `bash` with a background command such as `bun test &`, no `name`, and no PTY | Allowed. |
+| A foreground `bash` command or a `bash` call with `pty: true` | Refused. |
 | `bash` with a non-blank `name` | Refused (`service-bash`). |
 | `read`, `grep`, `glob`, `find`, `todo`, `ask`, `goal`, `loop`, `spawn_session`, `session_inbox` | Allowed. |
 | `write` to `agent://`, `out://`, `local://`, or `proc://<id>/kill` | Allowed. |
@@ -72,7 +72,9 @@ A spawned session is a normal session, not a second master. omp does not pass `-
 
 ## Refusal behavior
 
-Every refusal starts with `Master mode is on.` and ends with `Do not retry or route around this block.` The text names the allowed way: a `task` call, or a background `bash` call with `async: true`. A repeated call gets the same text.
+Every refusal starts with `Master mode is on.` and ends with `Do not retry or route around this block.` A repeated call gets the same text.
+
+Use `task` to delegate work. For a shell check, end the command with `&` and omit `name` and `pty`.
 
 ## The limit
 

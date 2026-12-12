@@ -6,7 +6,7 @@ import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability
 import * as mcpClient from "@oh-my-pi/pi-coding-agent/mcp/client";
 import * as mcpConfig from "@oh-my-pi/pi-coding-agent/mcp/config";
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import type { MCPServerConfig, MCPServerConnection, MCPTransport } from "@oh-my-pi/pi-coding-agent/mcp/types";
+import type { MCPServerConfig, MCPTransport } from "@oh-my-pi/pi-coding-agent/mcp/types";
 import { removeWithRetries } from "@oh-my-pi/pi-utils";
 
 class FakeTransport implements MCPTransport {
@@ -27,7 +27,7 @@ class FakeTransport implements MCPTransport {
 function fakeConnection(
 	name: string,
 	config: MCPServerConfig,
-): { connection: MCPServerConnection; transport: FakeTransport } {
+): { connection: mcpClient.HostedMCPConnection; transport: FakeTransport } {
 	const transport = new FakeTransport();
 	return {
 		connection: {
@@ -36,7 +36,7 @@ function fakeConnection(
 			transport,
 			serverInfo: { name: "fake", version: "1.0.0" },
 			capabilities: { tools: {} },
-		},
+		} as unknown as mcpClient.HostedMCPConnection,
 		transport,
 	};
 }
@@ -87,7 +87,7 @@ describe("MCPManager IDE reconnect", () => {
 		await removeWithRetries(root);
 	});
 
-	test("uses a replacement IDE endpoint on the next bounded reconnect attempt", async () => {
+	test.each(["link", "upstream"] as const)("uses a replacement IDE endpoint after %s loss", async loss => {
 		const urlA = "http://127.0.0.1:1001/mcp";
 		const urlB = "http://127.0.0.1:1002/mcp";
 		await Bun.write(lockfilePath, JSON.stringify({ transport: "sse", url: urlA }));
@@ -97,7 +97,9 @@ describe("MCPManager IDE reconnect", () => {
 		const firstReconnectStarted = Promise.withResolvers<void>();
 		const reconnectConnected = Promise.withResolvers<void>();
 		const attemptedUrls: string[] = [];
-		vi.spyOn(mcpClient, "connectToServer").mockImplementation((_name, config) => {
+		let report: mcpClient.MCPConnectOptions["onStatus"];
+		vi.spyOn(mcpClient, "connectToServer").mockImplementation((_name, config, options) => {
+			report = options?.onStatus;
 			attemptedUrls.push("url" in config ? config.url : "stdio");
 			if (attemptedUrls.length === 1) return Promise.resolve(initial.connection);
 			if (attemptedUrls.length === 2) {
@@ -117,7 +119,8 @@ describe("MCPManager IDE reconnect", () => {
 			manager.addConnectionStatusListener(event => {
 				if (event.type === "connected") reconnectConnected.resolve();
 			});
-			initial.transport.onClose?.();
+			if (loss === "link") initial.transport.onClose?.();
+			else report?.({ state: "failed", era: "legacy", links: 1 });
 			await firstReconnectStarted.promise;
 			await Bun.write(lockfilePath, JSON.stringify({ transport: "sse", url: urlB }));
 			for (let flush = 0; flush < 5; flush++) await Promise.resolve();

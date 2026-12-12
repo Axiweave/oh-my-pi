@@ -4,6 +4,7 @@ import { Settings } from "../../src/config/settings";
 import { runEvalWorkpool } from "../../src/eval/workpool-bridge";
 import { AgentRegistry } from "../../src/registry/agent-registry";
 import * as discovery from "../../src/task/discovery";
+import * as structured from "../../src/task/structured-subagent";
 import type { AgentDefinition } from "../../src/task/types";
 import { WorkPoolRegistry } from "../../src/task/workpool";
 import type { ToolSession } from "../../src/tools";
@@ -46,23 +47,14 @@ afterEach(async () => {
 });
 
 describe("runEvalWorkpool", () => {
-	it("validates operation arguments", async () => {
-		const session = makeSession();
-		await expect(runEvalWorkpool(null, { session })).rejects.toThrow("arguments must be an object");
-		await expect(runEvalWorkpool({}, { session })).rejects.toThrow("requires an op");
-		await expect(runEvalWorkpool({ op: "create", agent: 4 }, { session })).rejects.toThrow(
-			"agent must be a non-empty string",
-		);
-		await expect(runEvalWorkpool({ op: "status", name: "" }, { session })).rejects.toThrow(
-			"requires a non-empty name",
-		);
-	});
-
-	it("rejects unknown pool names", async () => {
-		const session = makeSession();
-		await expect(runEvalWorkpool({ op: "status", name: "missing" }, { session })).rejects.toThrow(
-			'unknown workpool "missing"',
-		);
+	it.each([
+		[null, "arguments must be an object"],
+		[{}, "requires an op"],
+		[{ op: "create", agent: 4 }, "agent must be a non-empty string"],
+		[{ op: "status", name: "" }, "requires a non-empty name"],
+		[{ op: "status", name: "missing" }, 'unknown workpool "missing"'],
+	])("rejects %j", async (args, error) => {
+		await expect(runEvalWorkpool(args, { session: makeSession() })).rejects.toThrow(error);
 	});
 
 	it("creates unique default names and validates push and peek arguments", async () => {
@@ -101,4 +93,18 @@ describe("workpool model validation", () => {
 			expect(WorkPoolRegistry.global().get("Main", "invalid")).toBeUndefined();
 		});
 	}
+
+	it("hands ordered selectors to pool workers", async () => {
+		const model = ["p/small", "p/other:high"];
+		vi.spyOn(discovery, "discoverAgents").mockResolvedValue({ agents: [SCOUT], projectAgentsDir: null });
+		const requested = Promise.withResolvers<unknown>();
+		vi.spyOn(structured, "runStructuredSubagent").mockImplementation(async request => {
+			requested.resolve(request.model);
+			throw new Error("stop after dispatch");
+		});
+		const session = makeSession();
+		await runEvalWorkpool({ op: "create", name: "picked", agent: "scout", model }, { session });
+		await runEvalWorkpool({ op: "push", name: "picked", items: ["one"] }, { session });
+		expect(await requested.promise).toEqual(model);
+	});
 });

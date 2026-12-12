@@ -7,14 +7,15 @@ import {
 	KIND_ROLE_IDS,
 	MODEL_ROLE_IDS,
 	type ModelBrowserRegistry,
-	type ModelBrowserRoleInfo,
 	type ModelRole,
-} from "@oh-my-pi/pi-tui/overlays/model-browser";
-import { isValidThemeColor } from "@oh-my-pi/pi-tui/theme";
+} from "../modes/view-model/overlays/model-browser";
+import type { ModelRegistry } from "./model-registry";
 import { validateCyberMode } from "./cyber-mode";
 import type { Settings } from "./settings";
 
 import { cfgCycleOrder, cfgModelProfile, cfgModelProfiles, cfgModelTags } from "./model-settings";
+import { isForegroundKey } from "@oh-my-pi/pi-tui/theme/schema";
+import type { ModelBrowserRoleInfo } from "../modes/view-model/overlays/model-browser";
 
 /** Canonical prefix for a configured model role selector. */
 export const MODEL_ROLE_ALIAS_PREFIX = "@";
@@ -30,8 +31,8 @@ export function formatModelRoleAlias(role: string): string {
 	return `${MODEL_ROLE_ALIAS_PREFIX}${role}`;
 }
 
-export type { ModelRole } from "@oh-my-pi/pi-tui/overlays/model-browser";
-export { CHAT_MODEL_ROLE_IDS, KIND_ROLE_IDS, MODEL_ROLE_IDS } from "@oh-my-pi/pi-tui/overlays/model-browser";
+export type { ModelRole } from "../modes/view-model/overlays/model-browser";
+export { CHAT_MODEL_ROLE_IDS, KIND_ROLE_IDS, MODEL_ROLE_IDS } from "../modes/view-model/overlays/model-browser";
 
 export type ModelRoleInfo = ModelBrowserRoleInfo;
 
@@ -107,6 +108,16 @@ export function roleCandidatePool(role: string, settings: Settings, registry: Mo
 	return registry.getAvailable("all").filter(getRoleInfo(role, settings).accepts);
 }
 
+/** {@link roleCandidatePool} over one provider's catalog, without reading the others. */
+export function providerRoleCandidatePool(
+	role: string,
+	settings: Settings,
+	registry: Pick<ModelRegistry, "getAvailableForProviders">,
+	provider: string,
+): Model[] {
+	return registry.getAvailableForProviders(new Set([provider]), "all").filter(getRoleInfo(role, settings).accepts);
+}
+
 /**
  * Return the canonical set of known roles for selector/carousel UI.
  *
@@ -115,7 +126,7 @@ export function roleCandidatePool(role: string, settings: Settings, registry: Mo
  * entries across settings.
  */
 export function getKnownRoleIds(settings: Settings): string[] {
-	const roles: string[] = MODEL_ROLE_IDS.filter(role => !MODEL_ROLES[role].hidden);
+	const roles: string[] = [...MODEL_ROLE_IDS];
 	const seen = new Set<string>(roles);
 	const addRole = (role: string) => {
 		if (seen.has(role)) return;
@@ -143,8 +154,8 @@ export function getRoleInfo(role: string, settings: Settings): RoleInfo {
 		return {
 			tag: builtIn?.tag,
 			name: configured.name || builtIn?.name || role,
-			color: configured.color && isValidThemeColor(configured.color) ? configured.color : builtIn?.color,
-			hidden: configured.hidden ?? builtIn?.hidden,
+			color: configured.color && isForegroundKey(configured.color) ? configured.color : builtIn?.color,
+			hidden: configured.hidden,
 			accepts: builtIn?.accepts ?? acceptsChat,
 			section: builtIn?.section ?? "chat",
 		};

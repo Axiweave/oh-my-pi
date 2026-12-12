@@ -1,58 +1,27 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { renderSegment } from "@oh-my-pi/pi-tui/status-line/segments";
-import type { SegmentContext } from "@oh-my-pi/pi-tui/status-line/types";
-import { initTheme, theme } from "@oh-my-pi/pi-tui/theme";
-import type { SymbolPreset } from "@oh-my-pi/pi-tui/theme/symbols";
+import { beforeAll, describe, expect, it } from "bun:test";
+import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
+import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+import { ensureTheme } from "../src/ui/theme/service";
+import { statusFacts, statusText } from "./helpers/session-status-line";
+import { bar } from "./helpers/ucodingagen13";
 
-beforeAll(async () => {
-	resetSettingsForTest();
-	await Settings.init({ inMemory: true });
-	await initTheme();
-});
-
-afterAll(() => {
-	resetSettingsForTest();
-});
-
-function ctxWithCyber(cyberMode: boolean): SegmentContext {
-	return { session: { cyberMode } } as unknown as SegmentContext;
-}
+beforeAll(ensureTheme);
 
 describe("cyber status-line segment", () => {
-	it("marks the session while the allowlist is in force", () => {
-		const rendered = renderSegment("cyber", ctxWithCyber(true));
-
-		expect(rendered.visible).toBe(true);
-		expect(Bun.stripANSI(rendered.content)).toBe(theme.icon.cyber ? `${theme.icon.cyber} Cyber` : "Cyber");
+	it("stays hidden while cyber mode is off", () => {
+		expect(statusText(bar(["cyber"]), statusFacts({ cyberMode: false })).trim()).toBe("");
 	});
 
-	it("stays hidden while cyber mode is off, so unprotected footers are unchanged", () => {
-		const rendered = renderSegment("cyber", ctxWithCyber(false));
-
-		expect(rendered.visible).toBe(false);
-		expect(rendered.content).toBe("");
-	});
-
-	it("falls back to a text mark on every symbol preset that cannot render the glyph", async () => {
-		// The mark comes from the preset tables, not from the segment: a hardcoded
-		// emoji would still print crossed swords in an `ascii` terminal.
-		const presets: Array<{ preset: SymbolPreset; mark: string }> = [
-			{ preset: "unicode", mark: "⚔️" },
-			{ preset: "nerd", mark: "⚔️" },
-			{ preset: "ascii", mark: "[C]" },
-		];
-
+	it.each(["unicode", "nerd", "ascii"] as const)("uses the %s allowlist mark", symbolPreset => {
+		const previous = currentTheme();
 		try {
-			for (const { preset, mark } of presets) {
-				await initTheme(false, preset);
-				const rendered = renderSegment("cyber", ctxWithCyber(true));
-
-				expect(theme.icon.cyber).toBe(mark);
-				expect(Bun.stripANSI(rendered.content)).toBe(`${mark} Cyber`);
-			}
+			const theme = loadThemeSync("dark", { symbolPreset });
+			setCurrentTheme(theme);
+			const mark = theme.symbols.icon("cyber");
+			expect(mark.replace("\uFE0F", "")).toBe(symbolPreset === "ascii" ? "[C]" : "⚔");
+			expect(statusText(bar(["cyber"]), statusFacts({ cyberMode: true })).trim()).toBe(`${mark} Cyber`);
 		} finally {
-			await initTheme();
+			setCurrentTheme(previous);
 		}
 	});
 });

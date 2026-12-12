@@ -1,15 +1,15 @@
 /**
  * Contracts: `task` under master mode.
  *
- * 1. With the state on, a call that would run in the foreground (an agent type with
- *    `blocking: true`, or `async.enabled` off) returns the refusal and starts no run.
+ * 1. With the state on, a call that would run in the foreground (a blocking agent or
+ *    no job manager) returns the refusal and starts no run.
  * 2. With the state off, the same calls run.
  * 3. A streamed foreground item starts no speculative run under the state; a background item does.
  * 4. FR-009: a subagent session has no master state, so its own `edit`, foreground `bash`, and
  *    foreground `task` are not refused.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { AgentToolCall, SpeculativeOperationSink } from "@oh-my-pi/pi-agent-core";
+import type { AgentToolCall, SpeculativeLaunchAuthorizer } from "@oh-my-pi/pi-agent-core";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -25,7 +25,7 @@ import { AgentOutputManager } from "@oh-my-pi/pi-coding-agent/task/output-manage
 import type { TaskLaunchSession } from "@oh-my-pi/pi-coding-agent/task/speculative-launch";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import type { SingleResult, TaskParams } from "@oh-my-pi/pi-tui/tools/task";
+import type { SingleResult, TaskParams } from "@oh-my-pi/pi-coding-agent/task/task-details";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 
@@ -44,22 +44,15 @@ const scoutAgent: AgentDefinition = {
 	blocking: true,
 };
 
-const sink: SpeculativeOperationSink = {
-	maxInFlight: 2,
-	admit: async () => undefined,
+const sink: SpeculativeLaunchAuthorizer = {
 	authorizeLaunch: async () => ({ allowed: true }),
-	close: () => {},
 };
 
-function createSession(options: {
-	manager?: AsyncJobManager;
-	asyncEnabled?: boolean;
-	masterEnabled: boolean;
-}): ToolSession {
+function createSession(options: { manager?: AsyncJobManager; masterEnabled: boolean }): ToolSession {
 	return {
 		cwd: "/tmp",
 		hasUI: false,
-		settings: Settings.isolated({ "async.enabled": options.asyncEnabled ?? true, "task.batch": true }),
+		settings: Settings.isolated({ "task.batch": true }),
 		getSessionFile: () => null,
 		getSessionSpawns: () => "*",
 		getAgentId: () => null,
@@ -138,16 +131,6 @@ describe("task under master mode", () => {
 		expect(manager.getJob("Item")).toBeUndefined();
 	});
 
-	it("refuses every call when async.enabled is off and starts no run", async () => {
-		const tool = await TaskTool.create(createSession({ asyncEnabled: false, masterEnabled: true }));
-
-		const result = await tool.execute("tc-async-off", call("task"));
-
-		expect(result.isError).toBe(true);
-		expect(firstText(result)).toBe(MASTER_TASK_REFUSAL);
-		expect(runs).toEqual([]);
-	});
-
 	it("refuses a call with no async job manager", async () => {
 		const tool = await TaskTool.create(createSession({ masterEnabled: true }));
 
@@ -193,7 +176,7 @@ describe("task under master mode", () => {
 		const blockingResult = await blocking.execute("tc-off-blocking", call("scout"));
 		expect(firstText(blockingResult)).toContain("Item output.");
 
-		const syncTool = await TaskTool.create(createSession({ asyncEnabled: false, masterEnabled: false }));
+		const syncTool = await TaskTool.create(createSession({ masterEnabled: false }));
 		const syncResult = await syncTool.execute("tc-off-sync", call("task"));
 		expect(firstText(syncResult)).toContain("Item output.");
 		expect(runs).toEqual(["Item", "Item"]);
@@ -251,7 +234,7 @@ describe("task under master mode", () => {
 			sessionManager: SessionManager.inMemory(tempDir.path()),
 			authStorage,
 			modelRegistry,
-			settings: Settings.isolated({ "async.enabled": true }),
+			settings: Settings.isolated(),
 			model,
 			disableExtensionDiscovery: true,
 			skills: [],
@@ -269,7 +252,7 @@ describe("task under master mode", () => {
 			sessionManager: SessionManager.inMemory(tempDir.path()),
 			authStorage,
 			modelRegistry,
-			settings: Settings.isolated({ "async.enabled": true }),
+			settings: Settings.isolated(),
 			model,
 			disableExtensionDiscovery: true,
 			skills: [],
@@ -308,7 +291,7 @@ describe("task under master mode", () => {
 
 			// The child's TaskTool reads the child's state, so a foreground call runs.
 			const childToolSession = {
-				...createSession({ asyncEnabled: false, masterEnabled: false }),
+				...createSession({ masterEnabled: false }),
 				getMasterModeState: () => child.getMasterModeState(),
 			} as ToolSession;
 			const childTask = await TaskTool.create(childToolSession);

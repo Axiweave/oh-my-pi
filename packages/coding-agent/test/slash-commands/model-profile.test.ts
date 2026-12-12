@@ -1,14 +1,8 @@
-import { beforeAll, describe, expect, it, vi } from "bun:test";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { describe, expect, it, vi } from "bun:test";
 import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
 import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 import { cfgModelProfile } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-
-beforeAll(async () => {
-	// The segment track rendered after a session-only switch reads the theme singleton.
-	await initTheme(false);
-});
 
 function createRuntime(options?: {
 	profiles?: Record<string, Record<string, string>>;
@@ -16,11 +10,11 @@ function createRuntime(options?: {
 	planMode?: boolean;
 }) {
 	const profiles = options?.profiles ?? { work: { default: "a/b" }, base: {} };
-	const setText = vi.fn();
+	const clearDraft = vi.fn();
 	const showStatus = vi.fn();
 	const showError = vi.fn();
 	const showModelCycleTrack = vi.fn();
-	const invalidate = vi.fn();
+	const refresh = vi.fn();
 	const updateEditorBorderColor = vi.fn();
 	const settings = Settings.isolated({ modelProfiles: profiles });
 	const applyModelProfile = vi.fn(async (name: string, role: string) => ({
@@ -29,21 +23,21 @@ function createRuntime(options?: {
 		role,
 	}));
 	return {
-		setText,
+		clearDraft,
 		showStatus,
 		showError,
 		showModelCycleTrack,
-		invalidate,
+		refresh,
 		updateEditorBorderColor,
 		settings,
 		applyModelProfile,
 		runtime: {
 			ctx: {
-				editor: { setText } as unknown as InteractiveModeContext["editor"],
+				composer: { clearDraft },
 				showStatus,
 				showError,
 				showModelCycleTrack,
-				statusLine: { invalidate },
+				statusLine: { refresh },
 				updateEditorBorderColor,
 				focusedAgentId: undefined,
 				settings,
@@ -64,7 +58,7 @@ describe("/model-profile slash command", () => {
 		const handled = await executeBuiltinSlashCommand("/model-profile work", h.runtime);
 
 		expect(handled).toBe(true);
-		expect(h.setText).toHaveBeenCalledWith("");
+		expect(h.clearDraft).toHaveBeenCalledWith({ recall: false });
 		expect(h.applyModelProfile).toHaveBeenCalledWith("work", "default");
 		expect(h.showModelCycleTrack).toHaveBeenCalled();
 		expect(cfgModelProfile.get(h.settings)).toBe("");

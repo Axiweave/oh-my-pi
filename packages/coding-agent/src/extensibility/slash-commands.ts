@@ -1,11 +1,12 @@
 import { parseFrontmatter } from "@oh-my-pi/pi-utils";
 import { slashCommandCapability } from "../capability/slash-command";
-import { slashCommandFrontmatterDisplay } from "@oh-my-pi/pi-tui/overlays/extensions/inspector-model";
+import { slashCommandFrontmatterDisplay } from "./inventory/inspector-model";
 import type { EffectiveExtensionRoots } from "../capability/types";
-import { renderTemplateWithArgs } from "../config/prompt-templates";
+import { renderArgTemplate, templateDescription } from "../config/prompt-templates";
 import type { SlashCommand } from "../discovery";
 import { loadCapability } from "../discovery";
 import { EMBEDDED_COMMAND_TEMPLATES } from "../task/commands";
+import { parseCommandArgs } from "../utils/command-args";
 
 export type SlashCommandSource = "extension" | "prompt" | "skill";
 
@@ -49,17 +50,12 @@ function parseCommandTemplate(
 	const { frontmatter, body } = parseFrontmatter(content, options);
 	const { description: frontmatterDesc, argumentHint } = slashCommandFrontmatterDisplay(frontmatter);
 
-	// Get description from frontmatter or first non-empty line
-	let description = frontmatterDesc ?? "";
-	if (!description) {
-		const firstLine = body.split("\n").find(line => line.trim());
-		if (firstLine) {
-			description = firstLine.slice(0, 60);
-			if (firstLine.length > 60) description += "...";
-		}
-	}
-
-	return { description, body, argumentHint, side: frontmatter.side === true };
+	return {
+		description: templateDescription(frontmatterDesc ?? "", body),
+		body,
+		argumentHint,
+		side: frontmatter.side === true,
+	};
 }
 
 export interface LoadSlashCommandsOptions {
@@ -136,7 +132,7 @@ export function parseFileSlashInvocation(text: string): { name: string; args: st
 
 /** Render a file command's template with `argsString`. Throws on a malformed template. */
 export function renderFileSlashCommand(command: FileSlashCommand, argsString: string): string {
-	return renderTemplateWithArgs(command.content, argsString);
+	return renderArgTemplate(command.content, parseCommandArgs(argsString), `/${command.name}`);
 }
 
 /**

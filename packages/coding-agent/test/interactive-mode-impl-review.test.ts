@@ -3,12 +3,12 @@
  * approved.
  *
  * 1. Debate "Approve and execute" begins the implementation review with the
- *    consensus hash/title, installs the impl proposal handler, and activates
- *    built-in `write` when it was inactive (state carries `restoreTools`).
+ *    consensus hash/title, installs the impl proposal handler, and exposes
+ *    `propose` without enabling `write` (state carries `restoreTools`).
  *    Parallel-workflow approval and a disabled `plan.implReview` do none of
  *    this.
  * 2. Cold restore: a valid `impl_review` entry rehydrates state + handler and
- *    re-activates `write` for nonterminal phases; an invalid entry appends
+ *    exposes `propose` for nonterminal phases; an invalid entry appends
  *    `"none"`.
  * 3. Entering plan mode with a pending implementation review supersedes it:
  *    the toolset is restored, the handler dropped, and the state cleared.
@@ -22,7 +22,8 @@ import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { resolveLocalUrlToPath } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
+import { initTheme } from "../src/ui/theme/service";
 import { hashPlanContent } from "@oh-my-pi/pi-coding-agent/plan-mode/debate";
 import { serializeImplReviewState } from "@oh-my-pi/pi-coding-agent/plan-mode/state";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
@@ -46,7 +47,7 @@ function stubTool(name: string): AgentTool {
 	};
 }
 
-const TOOL_NAMES = ["read", "write", "ask"];
+const TOOL_NAMES = ["read", "write", "ask", "propose"];
 
 describe("InteractiveMode implementation review", () => {
 	let tempDir: TempDir;
@@ -54,9 +55,10 @@ describe("InteractiveMode implementation review", () => {
 	let modelRegistry: ModelRegistry;
 	let session: AgentSession;
 	let mode: InteractiveMode;
+	let term: ModeTerminal;
 
 	beforeAll(async () => {
-		await initTheme();
+		initTheme();
 		tempDir = TempDir.createSync("@pi-impl-review-mode-");
 		authStorage = createInMemoryAuthStorage();
 		modelRegistry = new ModelRegistry(authStorage);
@@ -66,11 +68,13 @@ describe("InteractiveMode implementation review", () => {
 		resetSettingsForTest();
 		await Settings.init({ inMemory: true, cwd: tempDir.path() });
 		vi.spyOn(modelRegistry, "getApiKey").mockResolvedValue("test-key");
-		({ session, mode } = openFixture());
+		({ session, mode, term } = openFixture());
 	});
 
 	afterEach(async () => {
 		mode?.stop();
+		await mode?.shell.stop();
+		term?.dispose();
 		await session?.dispose();
 		vi.restoreAllMocks();
 		resetSettingsForTest();
@@ -99,9 +103,11 @@ describe("InteractiveMode implementation review", () => {
 			toolRegistry: new Map(TOOL_NAMES.map(name => [name, stubTool(name)])),
 			builtInToolNames: TOOL_NAMES,
 		});
+		const term = createModeTerminal();
 		return {
+			term,
 			session: opened,
-			mode: new InteractiveMode(opened, "test", undefined, undefined, undefined, undefined, new EventBus()),
+			mode: new InteractiveMode(opened, "test", undefined, undefined, undefined, new EventBus(), term.frame),
 		};
 	}
 
@@ -128,13 +134,13 @@ describe("InteractiveMode implementation review", () => {
 			workflow: "debate",
 			debate: { phase: "consensus", round: 1, planHash: consensusHash, summary: "Ready." },
 		});
-		vi.spyOn(mode, "showPlanReview").mockResolvedValue("Approve and execute");
+		vi.spyOn(mode, "showPlanReview").mockResolvedValue("execute");
 		const promptSpy = vi.spyOn(session, "prompt").mockResolvedValue(undefined as never);
 		await mode.handlePlanApproval({ planFilePath, planExists: true, title: "auth", consensusHash });
 		return { consensusHash, executionPrompt: promptSpy.mock.calls[0]?.[0] };
 	}
 
-	it("debate approval begins the review, installs the handler, and augments write", async () => {
+	it("debate approval starts the review, installs the handler, and exposes propose", async () => {
 		const planFilePath = "local://auth-plan.md";
 		const { consensusHash, executionPrompt } = await approveDebatePlan(planFilePath, "# Auth\n\nReviewed bytes.");
 
@@ -145,9 +151,9 @@ describe("InteractiveMode implementation review", () => {
 			phase: "implementing",
 			restoreTools: ["read"],
 		});
-		expect(session.getActiveToolNames()).toContain("write");
+		expect(session.getActiveToolNames()).toEqual(["read", "propose"]);
 		// The execution prompt carries the submission contract.
-		expect(executionPrompt).toContain("xd://propose");
+		expect(executionPrompt).toContain("use `propose` with the plan slug to submit the implementation for review");
 
 		// The proposal slot now routes to the implementation review: a mutated
 		// plan file is rejected with plan-mismatch guidance.
@@ -164,13 +170,13 @@ describe("InteractiveMode implementation review", () => {
 		await session.setActiveToolsByName(["read"]);
 		mode.planModeEnabled = true;
 		mode.planModePlanFilePath = planFilePath;
-		vi.spyOn(mode, "showPlanReview").mockResolvedValue("Approve and execute");
+		vi.spyOn(mode, "showPlanReview").mockResolvedValue("execute");
 		vi.spyOn(session, "prompt").mockResolvedValue(undefined as never);
 
 		await mode.handlePlanApproval({ planFilePath, planExists: true, title: "plan" });
 
 		expect(session.getImplReviewState()).toBeUndefined();
-		expect(session.getActiveToolNames()).not.toContain("write");
+		expect(session.getActiveToolNames()).toEqual(["read"]);
 	});
 
 	it("a disabled plan.implReview keeps debate approval review-free", async () => {
@@ -178,13 +184,11 @@ describe("InteractiveMode implementation review", () => {
 		const { executionPrompt } = await approveDebatePlan("local://toggle-plan.md", "# Toggle\n\nReviewed bytes.");
 
 		expect(session.getImplReviewState()).toBeUndefined();
-		expect(session.getActiveToolNames()).not.toContain("write");
-		// With the toggle off there is no handler, so the prompt must not
-		// instruct a submission the device would reject.
-		expect(executionPrompt).not.toContain("xd://propose");
+		expect(session.getActiveToolNames()).toEqual(["read"]);
+		expect(executionPrompt).not.toContain("`propose`");
 	});
 
-	it("cold restore rehydrates a nonterminal review with write and restoreTools", async () => {
+	it("cold restore rehydrates a nonterminal review with propose and restoreTools", async () => {
 		await session.setActiveToolsByName(["read"]);
 		session.sessionManager.appendModeChange(
 			"impl_review",
@@ -204,7 +208,7 @@ describe("InteractiveMode implementation review", () => {
 			phase: "implementing",
 			restoreTools: ["read"],
 		});
-		expect(session.getActiveToolNames()).toContain("write");
+		expect(session.getActiveToolNames()).toEqual(["read", "propose"]);
 		expect(session.peekPlanProposalHandler()).toBeDefined();
 	});
 
@@ -218,12 +222,13 @@ describe("InteractiveMode implementation review", () => {
 	});
 
 	it("entering plan mode supersedes a pending review and restores the toolset", async () => {
-		await session.setActiveToolsByName(["read", "write"]);
 		session.beginImplReview("local://auth-plan.md", {
 			planHash: "plan-hash",
 			planTitle: "auth",
 			restoreTools: ["read"],
 		});
+		await session.setActiveToolsByName(["read"]);
+		expect(session.getActiveToolNames()).toEqual(["read", "propose"]);
 
 		await mode.handlePlanModeCommand();
 
@@ -233,7 +238,7 @@ describe("InteractiveMode implementation review", () => {
 
 	it("session switch restores the outgoing toolset without touching the target", async () => {
 		// Target session: plain, persisted to disk.
-		const { session: targetSession, mode: targetMode } = openFixture();
+		const { session: targetSession, mode: targetMode, term: targetTerm } = openFixture();
 		let targetFile: string;
 		try {
 			await targetMode.init({ suppressWelcomeIntro: true });
@@ -243,21 +248,25 @@ describe("InteractiveMode implementation review", () => {
 			targetFile = file;
 		} finally {
 			targetMode.stop();
+			await targetMode.shell.stop();
+			targetTerm.dispose();
 			await targetSession.dispose();
 		}
 
 		await mode.init({ suppressWelcomeIntro: true });
-		await session.setActiveToolsByName(["read", "write"]);
 		session.beginImplReview("local://auth-plan.md", {
 			planHash: "plan-hash",
 			planTitle: "auth",
 			restoreTools: ["read"],
 		});
+		await session.setActiveToolsByName(["read"]);
+		expect(session.getActiveToolNames()).toEqual(["read", "propose"]);
 
 		expect(await session.switchSession(targetFile)).toBe(true);
 
 		expect(session.getImplReviewState()).toBeUndefined();
 		expect(session.peekPlanProposalHandler()).toBeUndefined();
+		expect(session.getActiveToolNames()).not.toContain("propose");
 		// The target session carries no impl_review entry from the source.
 		expect(session.sessionManager.buildSessionContext().mode).not.toBe("impl_review");
 	});

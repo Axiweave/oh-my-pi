@@ -11,7 +11,7 @@
  */
 import * as crypto from "node:crypto";
 import type { IpcConnection } from "@oh-my-pi/pi-natives";
-import type { AdvisorSeverity } from "@oh-my-pi/pi-tui/chat/messages";
+import type { AdvisorSeverity } from "../session/transcript/messages";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { COLLAB_PROMPT_MESSAGE_TYPE, type CollabPromptDetails } from "../collab/protocol";
@@ -285,11 +285,9 @@ export class InboxHost {
 		this.#unsubscribe.push(
 			session.subscribe(event => {
 				this.#results.observe(event);
-				// The same yield test `observe` uses: a run and its tail run stay one turn. Counted
-				// here because `observe` returns early when no ticket is open.
+				// Match RpcPromptResults. A run and its queued tail count as one turn.
 				if (
-					event.type === "agent_end" &&
-					(event.yielded ?? event.isTerminal !== false) &&
+					(event.type === "agent_end" || (event.type === "agent_pause" && event.yielded)) &&
 					session.queuedMessageCount === 0
 				)
 					this.#turn++;

@@ -6,15 +6,15 @@ Plan title: {{planTitle}}
 Plan SHA-256: {{planHash}}
 Review round: {{round}}
 
-{{#if priorSummary}}
+{% if priorSummary %}
 Prior review summary:
 {{priorSummary}}
-{{/if}}
+{% endif %}
 
-{{#if priorFindings}}
+{% if priorFindings %}
 Prior blocking findings:
 {{priorFindings}}
-{{/if}}
+{% endif %}
 
 Read the approved plan first.
 Then verify that the repository's current state implements every plan step and satisfies the plan's Verification section.

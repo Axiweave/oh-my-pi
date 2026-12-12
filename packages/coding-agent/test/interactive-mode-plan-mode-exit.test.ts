@@ -1,86 +1,35 @@
 /**
- * Contract: exiting plan mode while a model turn is streaming interrupts that
- * turn immediately, rather than only affecting the next turn.
- *
- * Regression for #9699: `#enterPlanMode` steers a fresh plan context into a live
- * turn, but `#exitPlanMode` used to clear state without touching the in-flight
- * turn. The turn-start `plan-mode-active.md` block orders the model to keep
- * planning until it writes a plan, so a mid-turn user exit appeared to do nothing
- * — the agent kept acting in plan mode until it produced a plan. Exit must now
- * abort the streaming turn (mirroring `#exitVibeMode`).
+ * Exiting plan mode mid-stream aborts the in-flight turn (#9699).
+ * `/plan` pauses and then turns plan mode off without approving the draft.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
-import { Agent, type StreamFn } from "@oh-my-pi/pi-agent-core";
+import { describe, expect, it, vi } from "bun:test";
+import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { cfgPlanEnabled } from "@oh-my-pi/pi-coding-agent/plan-mode/settings";
 import {
 	CORE_PLAN_MODE_CONTEXT_MESSAGE_TYPE,
 	convertToLlm,
 	USER_INTERRUPT_LABEL,
 } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { TempDir } from "@oh-my-pi/pi-utils";
-import { createAssistantMessage, createInMemoryAuthStorage } from "./helpers/agent-session-setup";
+import { createAssistantMessage } from "./helpers/agent-session-setup";
+import { useModeHarness } from "./helpers/tcodingagen19";
 
 describe("InteractiveMode plan mode exit", () => {
-	let tempDir: TempDir;
-	let authStorage: AuthStorage;
-	let session: AgentSession;
 	let streamFn: StreamFn | undefined;
-	let mode: InteractiveMode;
-	let modelRegistry: ModelRegistry;
-
-	beforeAll(async () => {
-		await initTheme();
-		tempDir = TempDir.createSync("@pi-plan-exit-");
-		authStorage = createInMemoryAuthStorage();
-		modelRegistry = new ModelRegistry(authStorage);
+	const h = useModeHarness({
+		eventBus: true,
+		setup: ({ authStorage }) => authStorage.keys.setRuntime("anthropic", "test-key"),
+		agent: {
+			convertToLlm,
+			streamFn: (...args) => {
+				if (!streamFn) throw new Error("No test stream configured");
+				return streamFn(...args);
+			},
+		},
 	});
 
-	beforeEach(async () => {
-		resetSettingsForTest();
-		await Settings.init({ inMemory: true, cwd: tempDir.path() });
-		const model = modelRegistry.find("anthropic", "claude-sonnet-4-5");
-		if (!model) throw new Error("Expected claude-sonnet-4-5 to exist in registry");
-		// prompt() preflights credentials via modelRegistry.getApiKey; the in-memory
-		// auth storage has no anthropic key, so stub it.
-		vi.spyOn(modelRegistry, "getApiKey").mockResolvedValue("test-key");
-		streamFn = undefined;
-		session = new AgentSession({
-			agent: new Agent({
-				initialState: { model, systemPrompt: ["Test"], tools: [], messages: [] },
-				streamFn: (...args) => {
-					if (!streamFn) throw new Error("No test stream configured");
-					return streamFn(...args);
-				},
-				convertToLlm,
-			}),
-			sessionManager: SessionManager.create(tempDir.path(), tempDir.path()),
-			settings: Settings.isolated({}),
-			modelRegistry,
-		});
-		mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, new EventBus());
-	});
-
-	afterEach(async () => {
-		mode?.stop();
-		await session?.dispose();
-		vi.restoreAllMocks();
-		resetSettingsForTest();
-	});
-
-	afterAll(() => {
-		authStorage.close();
-		tempDir.removeSync();
-	});
-
-	it("aborts the in-flight turn when exited mid-stream", async () => {
+	it("aborts the in-flight turn when exited mid-stream (#9699)", async () => {
+		const { mode, session } = h;
 		const started = Promise.withResolvers<void>();
 		let abortReason: unknown;
 		streamFn = (_model, _context, options) => {
@@ -101,13 +50,10 @@ describe("InteractiveMode plan mode exit", () => {
 		};
 
 		await mode.handlePlanModeCommand();
-		expect(mode.planModeEnabled).toBe(true);
-
 		const prompt = session.prompt("Investigate and plan");
 		await started.promise;
 		expect(session.isStreaming).toBe(true);
 
-		// Exit plan mode while the turn is still streaming.
 		await mode.handlePlanModeCommand();
 		await prompt;
 
@@ -117,7 +63,69 @@ describe("InteractiveMode plan mode exit", () => {
 		expect(abortReason).toBe(USER_INTERRUPT_LABEL);
 	});
 
+	it("third /plan returns the session to mode 'none' instead of re-entering plan", async () => {
+		const { mode, session } = h;
+		// First /plan → enter plan mode.
+		await mode.handlePlanModeCommand();
+		expect(mode.planModeEnabled).toBe(true);
+		expect(mode.planModePaused).toBe(false);
+		expect(session.sessionManager.buildSessionContext().mode).toBe("plan");
+
+		// Second /plan → pause (PLAN.md is empty so no confirm prompt).
+		await mode.handlePlanModeCommand();
+		expect(mode.planModeEnabled).toBe(false);
+		expect(mode.planModePaused).toBe(true);
+		expect(session.sessionManager.buildSessionContext().mode).toBe("plan_paused");
+
+		// Third /plan → fully disable. Pre-fix this re-entered plan mode and the
+		// session cycled forever between plan ↔ plan_paused.
+		await mode.handlePlanModeCommand();
+		expect(mode.planModeEnabled).toBe(false);
+		expect(mode.planModePaused).toBe(false);
+		expect(session.sessionManager.buildSessionContext().mode).toBe("none");
+	});
+
+	it("after exiting through paused, /plan starts a fresh plan session (not a re-entry)", async () => {
+		const { mode, session } = h;
+		await mode.handlePlanModeCommand(); // enter
+		await mode.handlePlanModeCommand(); // pause
+		await mode.handlePlanModeCommand(); // off — clears the reentry marker
+
+		await mode.handlePlanModeCommand();
+		expect(mode.planModeEnabled).toBe(true);
+		// `reentry` mirrors `#planModeHasEntered`. The fresh /plan after a full
+		// exit should look like a first entry, not a resume, so plan-mode prompts
+		// don't read "you're back in plan mode" on what is logically a new run.
+		expect(session.getPlanModeState()?.reentry).toBe(false);
+	});
+
+	it("keeps an active debate workflow when /plan requests another workflow", async () => {
+		const { mode, session } = h;
+		await mode.handlePlanModeCommand(undefined, undefined, "debate");
+		const warning = vi.spyOn(mode, "showWarning");
+
+		await mode.handlePlanModeCommand(undefined, undefined, "parallel");
+
+		expect(session.getPlanModeState()?.workflow).toBe("debate");
+		expect(mode.planModeEnabled).toBe(true);
+		expect(warning).toHaveBeenCalledWith("Plan mode is already active with the debate workflow.");
+	});
+
+	it("allows /plan to exit an active plan mode after plan.enabled is disabled", async () => {
+		await h.mode.handlePlanModeCommand();
+		cfgPlanEnabled.set(h.session.settings, false);
+		vi.spyOn(h.mode, "showHookConfirm").mockResolvedValue(true);
+
+		await h.mode.handlePlanModeCommand();
+
+		expect(h.mode.planModeEnabled).toBe(false);
+		expect(h.session.sessionManager.buildSessionContext().mode).toBe("plan_paused");
+		await h.mode.handlePlanModeCommand();
+		expect(h.session.sessionManager.buildSessionContext().mode).toBe("none");
+	});
+
 	it("removes stale plan restrictions from the first turn after exit", async () => {
+		const { mode, session } = h;
 		const contexts: string[] = [];
 		streamFn = (_model, context) => {
 			contexts.push(JSON.stringify(context));
@@ -132,20 +140,17 @@ describe("InteractiveMode plan mode exit", () => {
 		await mode.handlePlanModeCommand();
 		expect(mode.planModeEnabled).toBe(true);
 		await session.prompt("Investigate and plan");
-		expect(
-			session.sessionManager
-				.buildSessionContext()
-				.messages.some(
-					message => message.role === "custom" && message.customType === CORE_PLAN_MODE_CONTEXT_MESSAGE_TYPE,
-				),
-		).toBe(false);
-		expect(
-			session.sessionManager
-				.buildSessionContext({ transcript: true })
-				.messages.some(
-					message => message.role === "custom" && message.customType === CORE_PLAN_MODE_CONTEXT_MESSAGE_TYPE,
-				),
-		).toBe(true);
+		const marker = expect.objectContaining({ role: "custom", customType: CORE_PLAN_MODE_CONTEXT_MESSAGE_TYPE });
+		// Automatic plan context is live only. Older transcripts can still contain it.
+		expect(session.messages).toContainEqual(marker);
+		expect(session.sessionManager.buildSessionContext({ transcript: true }).messages).not.toContainEqual(marker);
+		session.sessionManager.appendCustomMessageEntry(
+			CORE_PLAN_MODE_CONTEXT_MESSAGE_TYPE,
+			"Plan mode active. NEVER run state-changing commands.",
+			false,
+		);
+		expect(session.sessionManager.buildSessionContext({ transcript: true }).messages).toContainEqual(marker);
+		expect(session.sessionManager.buildSessionContext().messages).not.toContainEqual(marker);
 
 		await session.prompt("Refine the plan");
 		await mode.handlePlanModeCommand();

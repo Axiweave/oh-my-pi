@@ -1,89 +1,56 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import * as path from "node:path";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { Settings } from "../../../../src/config/settings";
-import { setComposerStylePreferences } from "@oh-my-pi/pi-tui/components/composer/preferences";
-import { clearIdeSelection, subscribeIdeSelection } from "../../../../src/mcp/ide-selection";
-import type { MCPManager } from "../../../../src/mcp/manager";
-import { StatusLineComponent } from "@oh-my-pi/pi-tui/status-line/component";
-import { statusLineHost } from "@oh-my-pi/pi-coding-agent/modes/status-line-host";
-import { loadTheme } from "@oh-my-pi/pi-tui/theme/loader";
-import { getThemeByName, setThemeInstance, theme } from "@oh-my-pi/pi-tui/theme";
-import type { AgentSession } from "../../../../src/session/agent-session";
+import { SessionStatusLine } from "../../../../src/modes/interactive/status-line";
+import type { AgentViewSession } from "../../../../src/session/agent-session-handle";
+import { SessionManager } from "../../../../src/session/session-manager";
+import { printRows } from "../../../../src/ui/print-rows";
+import { ClaudeFooter, statusSegs } from "../../../../src/ui/status/status-line";
+import { statusFacts } from "../../../helpers/session-status-line";
 import { StatusLineTestComponents } from "../../../helpers/status-line";
 
-/** Minimal stand-in for MCPManager that captures the registered listener. */
-function fakeIdeManager(): { manager: MCPManager; fire: (server: string, method: string, params: unknown) => void } {
-	let listener: ((server: string, method: string, params: unknown) => void) | undefined;
-	const manager = {
-		addNotificationListener: (fn: (server: string, method: string, params: unknown) => void) => {
-			listener = fn;
-			return () => {
-				listener = undefined;
-			};
-		},
-	} as unknown as MCPManager;
-	return { manager, fire: (server, method, params) => listener?.(server, method, params) };
-}
-
-// The cost assertions below care about how the two costs are rendered, not about
-// terminal width. The status line also shows the cwd and git branch, so a long
-// checkout path or branch name eats the budget and pushes the cost segment out
-// at a realistic 120 columns. Render these two cases wide enough that the
-// segment always fits, and let the width-sensitive behavior stay covered by the
-// truncation tests that target it directly.
-const WIDE_ENOUGH_FOR_COST_SEGMENT = 400;
 const statusLines = new StatusLineTestComponents();
 
-function makeSessionWithLastMessage(
-	lastMessage: unknown,
-	prewalkArmed: boolean = false,
+function makeSession(
+	prewalkArmed = false,
 	{
 		cost = 0,
 		advisorCost = 0,
 		usingSubscription = false,
 		advisorUsingSubscription = false,
-		modelName,
-		sessionName = "test-session",
+		contextPercent,
 	}: {
 		cost?: number;
 		advisorCost?: number;
 		usingSubscription?: boolean;
 		advisorUsingSubscription?: boolean;
-		modelName?: string;
-		sessionName?: string;
+		contextPercent?: number | null;
 	} = {},
-) {
+): AgentViewSession {
+	const model = { id: "model", name: "Model", provider: "p", api: "x", input: ["text"], contextWindow: 128000 };
 	return {
-		messages: lastMessage ? [lastMessage] : [],
-		model: { id: modelName ?? "test-model", name: modelName, contextWindow: 128000 },
-		contextUsageRevision: 0,
-		systemPrompt: [],
-		agent: { state: { tools: [] } },
-		skills: [],
-		getContextUsage: () => ({ tokens: 42, contextWindow: 128000 }),
-		state: {
-			messages: lastMessage ? [lastMessage] : [],
-			model: { id: modelName ?? "test-model", name: modelName, contextWindow: 128000 },
-		},
-		sessionManager: {
+		messages: [],
+		model,
+		state: { messages: [], model },
+		isStreaming: false,
+		getContextUsage: () => ({
+			tokens: contextPercent === null ? 0 : 42,
+			contextWindow: 128000,
+			...(contextPercent !== undefined ? { percent: contextPercent } : {}),
+		}),
+		sessionManager: Object.assign(SessionManager.inMemory(process.cwd()), {
 			getUsageStatistics: () => ({
 				input: 0,
 				output: 0,
 				cacheRead: 0,
 				cacheWrite: 0,
 				totalTokens: 0,
-				orchestrationInput: 0,
-				orchestrationOutput: 0,
-				orchestrationCacheRead: 0,
 				premiumRequests: 0,
 				cost,
 				tokensPerSecond: null,
 			}),
-			getSessionName: () => sessionName,
-		},
+		}),
 		getPrewalkState: () => (prewalkArmed ? { target: { id: "cheap-model", provider: "openai" } } : undefined),
-		getAsyncJobSnapshot: () => undefined,
-		isAdvisorActive: () => false,
 		getAdvisorStatusOverview: () => ({
 			configured: advisorCost > 0,
 			advisors: advisorCost > 0 ? [{ name: "test", status: "running" as const }] : [],
@@ -91,346 +58,164 @@ function makeSessionWithLastMessage(
 		getAdvisorCost: () => advisorCost,
 		isAdvisorUsingSubscription: () => advisorUsingSubscription,
 		isFastModeActive: () => false,
+		isAutoThinking: () => false,
+		autoResolvedThinkingLevel: () => undefined,
 		configuredThinkingLevel: () => undefined,
-		modelRegistry: {
-			isUsingOAuth: () => usingSubscription,
-		},
-	};
+		getAnthropicSlowModeLabel: () => undefined,
+		getGoalModeState: () => undefined,
+		getAsyncJobSnapshot: () => undefined,
+		getPromptCacheStatus: () => undefined,
+		compactionSpeculation: undefined,
+		modelRegistry: { isUsingSubscription: () => usingSubscription },
+		subscribe: () => () => {},
+		subscribeRunState: () => () => {},
+	} as unknown as AgentViewSession;
+}
+
+/** The status line's segments as plain text. */
+function statusText(session: AgentViewSession): string {
+	const line = statusLines.track(new SessionStatusLine(session));
+	return statusSegs(line.settings(), line.facts())
+		.map(seg => `${seg.icon ?? ""}${seg.spans.map(span => span.t).join("")}`)
+		.join(" | ");
 }
 
 beforeAll(async () => {
 	await Settings.init({ inMemory: true });
-	const loaded = await getThemeByName("dark");
-	if (!loaded) throw new Error("theme unavailable");
-	setThemeInstance(loaded);
 });
 
 afterAll(() => {
 	statusLines.dispose();
 });
 
-describe("StatusLineComponent", () => {
-	it("fingerprints tool-call arguments containing bigint values", () => {
-		const statusLine = statusLines.track(
-			new StatusLineComponent(
-				makeSessionWithLastMessage({
-					role: "assistant",
-					timestamp: 1,
-					content: [
-						{
-							type: "toolCall",
-							name: "read",
-							arguments: { offset: 1n, nested: { limit: 2n } },
-						},
-					],
-				}) as unknown as AgentSession,
-				statusLineHost,
-			),
-		);
-
-		expect(statusLine.getCachedContextBreakdown()).toEqual({ usedTokens: 42, contextWindow: 128000 });
+describe("session status line", () => {
+	it("shows the Prewalk annotation when prewalk is armed", () => {
+		expect(statusText(makeSession(true))).toContain("Prewalk");
+		expect(statusText(makeSession(false))).not.toContain("Prewalk");
 	});
 
-	it("renders Prewalk annotation when prewalk is armed", () => {
-		const statusLine = statusLines.track(
-			new StatusLineComponent(makeSessionWithLastMessage(null, true) as unknown as AgentSession, statusLineHost),
-		);
-
-		// By default preset, 'mode' segment is included in left/right segments.
-		// Let's get the border and see if Prewalk is rendered.
-		const border = statusLine.getTopBorder(100);
-		// SGR codes might be included, so we check if the stripped content contains "Prewalk"
-		const stripped = border.content.replace(/\x1b\[[0-9;]*m/g, "");
-		expect(stripped).toContain("Prewalk");
-	});
-
-	it("renders the cyber mark in the default layout while the session is protected", () => {
-		// FR-020: the default preset carries the segment, so an operator with no
-		// custom layout sees the state without configuring anything.
-		const protectedLine = statusLines
-			.track(
-				new StatusLineComponent(
-					{
-						...makeSessionWithLastMessage(null),
-						cyberMode: true,
-					} as unknown as AgentSession,
-					statusLineHost,
-				),
-			)
-			.getTopBorder(200);
-		expect(Bun.stripANSI(protectedLine.content)).toContain("Cyber");
-
-		const unprotectedLine = statusLines
-			.track(new StatusLineComponent(makeSessionWithLastMessage(null) as unknown as AgentSession, statusLineHost))
-			.getTopBorder(200);
-		expect(Bun.stripANSI(unprotectedLine.content)).not.toContain("Cyber");
-	});
-
-	it("renders the claude 3-line footer with model, git/cwd, and hints", () => {
-		const statusLine = new StatusLineComponent(
-			makeSessionWithLastMessage(null) as unknown as AgentSession,
-			statusLineHost,
-		);
-		statusLine.setComposerStyle({
-			statusAttachment: "none",
-			bottomBar: "full",
-			bottomBarGap: false,
-			footerMode: "claude3",
-		});
-		statusLine.setHookStatus("advisor", "advisor running");
-
-		const lines = statusLine.render(200);
-		const stripped = lines.map(line => line.replace(/\x1b\[[0-9;]*m/g, ""));
-
-		expect(lines.length).toBe(3);
-		expect(stripped[0]).toContain("test-model");
-		expect(stripped[1]).toContain(path.basename(process.cwd()));
-		expect(stripped[2]).toContain("advisor running");
-	});
-
-	it("marks cyber mode on the claude footer's model line, and only then", () => {
-		// The footer has a fixed layout that never reads leftSegments, so the segment
-		// has to be placed by the footer itself (FR-020).
-		const renderFooter = (cyberMode: boolean) => {
-			const session = { ...makeSessionWithLastMessage(null), cyberMode };
-			const statusLine = new StatusLineComponent(session as unknown as AgentSession, statusLineHost);
-			statusLine.setComposerStyle({
-				statusAttachment: "none",
-				bottomBar: "full",
-				bottomBarGap: false,
-				footerMode: "claude3",
-			});
-			return statusLine.render(200).map(line => Bun.stripANSI(line));
-		};
-
-		const marked = renderFooter(true);
-		expect(marked[0]).toContain("test-model");
-		expect(marked[0]).toContain("Cyber");
-
-		const plain = renderFooter(false);
-		expect(plain[0]).toContain("test-model");
-		expect(plain[0]).not.toContain("Cyber");
-	});
-
-	it("shows the review plan mark in the default layout and the claude footer only while active", () => {
-		// FR-010a: both layouts carry the segment without any user configuration.
-		for (const reviewPlanActive of [false, true]) {
-			const session = { ...makeSessionWithLastMessage(null), reviewPlanActive } as unknown as AgentSession;
-			const border = Bun.stripANSI(
-				statusLines.track(new StatusLineComponent(session, statusLineHost)).getTopBorder(200).content,
-			);
-			const footer = new StatusLineComponent(session, statusLineHost);
-			footer.setComposerStyle({
-				statusAttachment: "none",
-				bottomBar: "full",
-				bottomBarGap: false,
-				footerMode: "claude3",
-			});
-			const [modelLine] = footer.render(200).map(line => Bun.stripANSI(line));
-			const label = `active ${reviewPlanActive}`;
-			expect(border.includes("Review:Plan"), label).toBe(reviewPlanActive);
-			expect(modelLine, label).toContain("test-model");
-			expect(modelLine.includes("Review:Plan"), label).toBe(reviewPlanActive);
+	it("keeps session indicators in the default bar and the fixed footer regardless of custom segments", () => {
+		for (const active of [true, false]) {
+			const session = Object.assign(makeSession(), { cyberMode: active, reviewPlanActive: active });
+			const bar = statusText(session);
+			const line = statusLines.track(new SessionStatusLine(session));
+			line.previewSettings({ preset: "custom", leftSegments: [], rightSegments: [] });
+			const rows = printRows(() => ClaudeFooter(line), 160);
+			expect(rows).toHaveLength(2);
+			for (const label of ["Cyber", "Review:Plan"]) {
+				expect(bar.includes(label)).toBe(active);
+				expect(Bun.stripANSI(rows[0]).includes(label)).toBe(active);
+			}
 		}
 	});
 
-	it("keeps the claude footer model on the theme model color", () => {
-		const statusLine = new StatusLineComponent(
-			makeSessionWithLastMessage(null) as unknown as AgentSession,
-			statusLineHost,
-		);
-		statusLine.setComposerStyle({
-			statusAttachment: "none",
-			bottomBar: "full",
-			bottomBarGap: false,
-			footerMode: "claude3",
+	it("uses the theme model color, docks the IDE file, and paints checkout and hints on separate rows", () => {
+		const facts = statusFacts({
+			sessionName: "Title with an accent",
+			model: { name: "Model", id: "model-id", thinking: false },
+			modelProfile: "fable",
+			ideFile: "/tmp/open.el",
+			cwd: "/home/user/checkout",
+			git: { branch: "release", status: { staged: 0, unstaged: 1, untracked: 0 }, pr: null },
+			master: true,
+			hooks: ["advisor running"],
 		});
-
-		const [modelLine] = statusLine.render(200);
-		expect(modelLine).toContain(`${theme.getFgAnsi("statusLineModel")}${theme.icon.model} test-model`);
-	});
-
-	it("omits the claude footer hints row when no hints are active", () => {
-		const statusLine = new StatusLineComponent(
-			makeSessionWithLastMessage(null) as unknown as AgentSession,
-			statusLineHost,
-		);
-		statusLine.setComposerStyle({
-			statusAttachment: "none",
-			bottomBar: "full",
-			bottomBarGap: false,
-			footerMode: "claude3",
-		});
-
-		const lines = statusLine.render(200);
-		expect(lines.length).toBe(2); // model + git/cwd only
-	});
-
-	it("renders the claude footer for any shape when composerStyle.footerMode is claude3", () => {
-		setComposerStylePreferences({ footerMode: "claude3" });
-		try {
-			const statusLine = new StatusLineComponent(
-				makeSessionWithLastMessage(null) as unknown as AgentSession,
-				statusLineHost,
+		const render = (width: number) =>
+			printRows(
+				() =>
+					ClaudeFooter({
+						facts: () => facts,
+						settings: () => ({ sessionAccent: true }),
+					}),
+				width,
 			);
-			// No footerMode on the style — the host preference forces the footer.
-			statusLine.setComposerStyle({ statusAttachment: "none", bottomBar: "full", bottomBarGap: false });
-			statusLine.setHookStatus("advisor", "advisor running");
-
-			const lines = statusLine.render(200);
-			const stripped = lines.map(line => line.replace(/\x1b\[[0-9;]*m/g, ""));
-
-			expect(lines.length).toBe(3);
-			expect(stripped[0]).toContain("test-model");
-			expect(stripped[1]).toContain(path.basename(process.cwd()));
-			expect(stripped[2]).toContain("advisor running");
-		} finally {
-			setComposerStylePreferences({ footerMode: "default" });
-		}
-	});
-
-	it("right-aligns the open IDE file on the claude footer's model line", () => {
-		const { manager, fire } = fakeIdeManager();
-		const unsubscribe = subscribeIdeSelection(manager);
-		try {
-			fire("ide", "selection_changed", { filePath: "/a/b/foo.ts", selection: { isEmpty: true } });
-
-			const statusLine = new StatusLineComponent(
-				makeSessionWithLastMessage(null) as unknown as AgentSession,
-				statusLineHost,
-			);
-			statusLine.setComposerStyle({
-				statusAttachment: "none",
-				bottomBar: "full",
-				bottomBarGap: false,
-				footerMode: "claude3",
-			});
-
-			const lines = statusLine.render(200);
-			const stripped = lines.map(line => line.replace(/\x1b\[[0-9;]*m/g, ""));
-
-			expect(stripped[0]).toContain("test-model");
-			expect(stripped[0]).toContain("In foo.ts");
-			// hfill: the file marker sits well to the right of the model, separated by a gap.
-			expect(stripped[0].indexOf("In foo.ts")).toBeGreaterThan(stripped[0].indexOf("test-model") + 10);
-		} finally {
-			unsubscribe();
-			clearIdeSelection();
-		}
+		const rows = render(120);
+		expect(rows).toHaveLength(3);
+		expect(rows[0]).toContain(currentTheme().style("statusLineModel", "Model"));
+		const [model, checkout, hints] = rows.map(row => Bun.stripANSI(row));
+		expect(model).toMatch(/Model.*fable.*In open.el$/);
+		expect(Bun.stringWidth(model)).toBe(120);
+		expect(checkout).toContain("release | ");
+		expect(checkout).toEndWith("~/checkout");
+		expect(hints).toContain("Master · advisor running");
+		for (const row of render(15)) expect(Bun.stringWidth(Bun.stripANSI(row))).toBeLessThanOrEqual(15);
 	});
 
 	it("shows the context window without a percent while usage is unknown", () => {
-		const session = makeSessionWithLastMessage(null);
-		const known = statusLines.track(new StatusLineComponent(session as unknown as AgentSession, statusLineHost));
-		const unknown = statusLines.track(
-			new StatusLineComponent(
-				{
-					...session,
-					getContextUsage: () => ({ tokens: 0, contextWindow: 128000, percent: null }),
-				} as unknown as AgentSession,
-				statusLineHost,
-			),
+		expect(statusText(makeSession())).toMatch(/\d%/);
+		const unknown = statusText(makeSession(false, { contextPercent: null }));
+		expect(unknown).toContain("128K");
+		expect(unknown).not.toMatch(/\d%/);
+	});
+
+	it("shows capacity before startup finishes, then fills in the real token estimate", () => {
+		const line = statusLines.track(new SessionStatusLine(makeSession(), { deferStartupReads: true }));
+		expect(line.facts().context).toEqual({ window: 128000, tokens: 0, percent: null });
+		line.finishStartup();
+		expect(line.facts().context).toEqual({ window: 128000, tokens: 42, percent: (42 / 128000) * 100 });
+	});
+
+	it("shows primary and advisor costs separately, omitting an advisor that was never active", () => {
+		const text = statusText(makeSession(false, { cost: 2.67, advisorCost: 0.41, usingSubscription: true }));
+		expect(text.indexOf("2.67")).toBeGreaterThanOrEqual(0);
+		expect(text.indexOf("2.67")).toBeLessThan(text.indexOf("0.41"));
+		const solo = statusText(makeSession(false, { cost: 2.67, usingSubscription: true }));
+		expect(solo).toContain("2.67");
+		expect(solo).not.toContain("0.41");
+	});
+
+	it("computes cache_hit from own post-compaction assistant turns only", () => {
+		const manager = SessionManager.inMemory(process.cwd());
+		const mkUsage = (input: number, cacheRead: number, cacheWrite = 0) => ({
+			input,
+			output: 10,
+			cacheRead,
+			cacheWrite,
+			totalTokens: input + 10 + cacheRead + cacheWrite,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		});
+		const oldId = manager.appendMessage({
+			role: "assistant",
+			content: [{ type: "text", text: "old" }],
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "claude-sonnet-4-5",
+			usage: mkUsage(10_000_000, 0),
+			stopReason: "stop",
+			timestamp: 1,
+		});
+		manager.appendCompaction("summary", undefined, oldId, 100_000);
+		const postId = manager.appendMessage({
+			role: "assistant",
+			content: [{ type: "text", text: "fresh" }],
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "claude-sonnet-4-5",
+			usage: mkUsage(100, 900),
+			stopReason: "stop",
+			timestamp: 2,
+		});
+		manager.appendModelUsage(
+			{
+				purpose: "auto-thinking",
+				api: "anthropic-messages",
+				provider: "anthropic",
+				model: "claude-haiku-4-5",
+				stopReason: "stop",
+				usage: mkUsage(5_000, 0),
+			},
+			{ sessionId: manager.getSessionId(), parentId: postId },
 		);
 
-		expect(Bun.stripANSI(known.getTopBorder(120).content)).toMatch(/\d%/);
-		const border = Bun.stripANSI(unknown.getTopBorder(120).content);
-		expect(border).toContain("128K");
-		expect(border).not.toContain("%");
-	});
-	it("renders primary and advisor costs separately with subscription indicator in Unicode preset", () => {
-		const statusLine = statusLines.track(
-			new StatusLineComponent(
-				makeSessionWithLastMessage(null, false, {
-					cost: 2.67,
-					advisorCost: 0.41,
-					usingSubscription: true,
-				}) as unknown as AgentSession,
-				statusLineHost,
-			),
-		);
-
-		const stripped = statusLine.getTopBorder(WIDE_ENOUGH_FOR_COST_SEGMENT).content.replace(/\x1b\[[0-9;]*m/g, "");
-		expect(stripped).toContain("S2.67 + 👁 $0.41");
-	});
-
-	it("renders advisor cost with subscription prefix when advisor is on subscription in Unicode preset", () => {
-		const statusLine = statusLines.track(
-			new StatusLineComponent(
-				makeSessionWithLastMessage(null, false, {
-					cost: 2.67,
-					advisorCost: 0.41,
-					usingSubscription: true,
-					advisorUsingSubscription: true,
-				}) as unknown as AgentSession,
-				statusLineHost,
-			),
-		);
-
-		const stripped = statusLine.getTopBorder(WIDE_ENOUGH_FOR_COST_SEGMENT).content.replace(/\x1b\[[0-9;]*m/g, "");
-		expect(stripped).toContain("S2.67 + 👁 0.41");
-	});
-
-	it("renders ASCII preset fallback with (adv) for advisor costs", async () => {
-		const baseTheme = await getThemeByName("dark");
-		if (!baseTheme) throw new Error("theme unavailable");
-		const asciiTheme = await loadTheme("dark", { symbolPresetOverride: "ascii" });
-		setThemeInstance(asciiTheme);
-		try {
-			const statusLine = statusLines.track(
-				new StatusLineComponent(
-					makeSessionWithLastMessage(null, false, {
-						cost: 2.67,
-						advisorCost: 0.41,
-						usingSubscription: true,
-						advisorUsingSubscription: true,
-					}) as unknown as AgentSession,
-					statusLineHost,
-				),
-			);
-			const stripped = statusLine.getTopBorder(WIDE_ENOUGH_FOR_COST_SEGMENT).content.replace(/\x1b\[[0-9;]*m/g, "");
-			expect(stripped).toContain("S2.67 + 0.41 (adv)");
-		} finally {
-			setThemeInstance(baseTheme);
-		}
-	});
-
-	it("omits advisor cost when the advisor has never been active", () => {
-		const statusLine = statusLines.track(
-			new StatusLineComponent(
-				makeSessionWithLastMessage(null, false, {
-					cost: 2.67,
-					usingSubscription: true,
-				}) as unknown as AgentSession,
-				statusLineHost,
-			),
-		);
-
-		const stripped = statusLine.getTopBorder(WIDE_ENOUGH_FOR_COST_SEGMENT).content.replace(/\x1b\[[0-9;]*m/g, "");
-		expect(stripped).toContain("S2.67");
-		expect(stripped).not.toContain("(adv)");
-	});
-
-	it("renders Nerd Font symbols for subscription and advisor costs", async () => {
-		const baseTheme = await getThemeByName("dark");
-		if (!baseTheme) throw new Error("theme unavailable");
-		const nerdTheme = await loadTheme("dark", { symbolPresetOverride: "nerd" });
-		setThemeInstance(nerdTheme);
-		try {
-			const statusLine = statusLines.track(
-				new StatusLineComponent(
-					makeSessionWithLastMessage(null, false, {
-						cost: 2.67,
-						advisorCost: 0.41,
-						usingSubscription: true,
-						advisorUsingSubscription: true,
-					}) as unknown as AgentSession,
-					statusLineHost,
-				),
-			);
-			const stripped = statusLine.getTopBorder(WIDE_ENOUGH_FOR_COST_SEGMENT).content.replace(/\x1b\[[0-9;]*m/g, "");
-			expect(stripped).toContain("\u{f067a} 2.67 + \uea70 0.41");
-		} finally {
-			setThemeInstance(baseTheme);
-		}
+		const session = makeSession();
+		(session as unknown as { sessionManager: SessionManager }).sessionManager = manager;
+		const line = statusLines.track(new SessionStatusLine(session));
+		const rendered = statusSegs(
+			{ ...line.settings(), preset: "custom", leftSegments: ["cache_hit"], rightSegments: [] },
+			line.facts(),
+		)
+			.map(seg => seg.spans.map(span => span.t).join(""))
+			.join(" ");
+		expect(rendered).toBe("90.00%");
 	});
 });

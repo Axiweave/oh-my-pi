@@ -14,10 +14,10 @@ import type {
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { COMPOSER_DEFAULTS, Composer, type SendMode } from "@oh-my-pi/pi-tui/prompt/composer";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { Composer, type SendMode } from "../../src/ui/composer";
+import { initTheme } from "../../src/ui/theme/service";
 import { ptree, TempDir } from "@oh-my-pi/pi-utils";
-import { VirtualTerminal } from "../../../tui/test/virtual-terminal";
+import { createModeTerminal, type ModeTerminal } from "../helpers/mode-terminal";
 
 const SEED = 0x24_5e_4d;
 const MODES: SendMode[] = ["queue", "guide", "stop", "notice"];
@@ -74,36 +74,22 @@ function genText(next: () => number, run: number): string {
 }
 
 describe(`composer pi:send packets (seed ${SEED})`, () => {
-	let composer: Composer | undefined;
-
-	beforeAll(() => {
-		initTheme();
-	});
-
-	afterEach(() => {
-		composer?.stop();
-		composer = undefined;
-	});
-
 	function start() {
-		const term = new VirtualTerminal(80, 24);
-		composer = new Composer({ terminal: term, preferences: { ...COMPOSER_DEFAULTS, quiet: true } });
-		composer.start();
-		composer.editor.setText("my draft");
+		const editor = new Composer({ text: "my draft" });
 		const sent: [SendMode, string][] = [];
 		const statuses: string[] = [];
-		composer.onSend = (mode, text) => sent.push([mode, text]);
-		composer.onShowStatus = message => statuses.push(message);
-		return { term, sent, statuses, editor: composer.editor };
+		editor.onSend = (mode, text) => sent.push([mode, text]);
+		editor.onShowStatus = message => statuses.push(message);
+		return { sent, statuses, editor };
 	}
 
 	it("delivers every encoded text unchanged to onSend and leaves the draft alone", () => {
-		const { term, sent, statuses, editor } = start();
+		const { sent, statuses, editor } = start();
 		const next = prng(SEED);
 		for (let run = 0; run < 300; run++) {
 			const mode = MODES[Math.floor(next() * MODES.length)]!;
 			const text = genText(next, run);
-			term.sendInput(packet(mode, text));
+			editor.handlePacket(packet(mode, text), false);
 			const got = sent.at(-1);
 			expect(sent.length, `seed ${SEED} run ${run}`).toBe(run + 1);
 			// Compare without printing 64 KiB on a failure.
@@ -113,24 +99,22 @@ describe(`composer pi:send packets (seed ${SEED})`, () => {
 			).toBe(true);
 		}
 		expect(statuses).toEqual([]);
-		expect(editor.getText()).toBe("my draft");
+		expect(editor.text()).toBe("my draft");
 	});
 
 	it("holds valid packets that arrive before onSend and delivers each once, in order, when it is set", () => {
-		const term = new VirtualTerminal(80, 24);
-		composer = new Composer({ terminal: term, preferences: { ...COMPOSER_DEFAULTS, quiet: true } });
-		composer.start();
+		const editor = new Composer();
 		const next = prng(SEED);
 		const early = Array.from(
 			{ length: 12 },
 			(_, run) => [MODES[run % MODES.length]!, genText(next, run)] as [SendMode, string],
 		);
-		for (const [mode, text] of early) term.sendInput(packet(mode, text));
+		for (const [mode, text] of early) editor.handlePacket(packet(mode, text), false);
 		const sent: [SendMode, string][] = [];
-		composer.onSend = (mode, text) => sent.push([mode, text]);
+		editor.onSend = (mode, text) => sent.push([mode, text]);
 		expect(sent).toEqual(early);
-		term.sendInput(packet("guide", "late"));
-		composer.onSend = (mode, text) => sent.push([mode, text]);
+		editor.handlePacket(packet("guide", "late"), true);
+		editor.onSend = (mode, text) => sent.push([mode, text]);
 		expect(sent).toEqual([...early, ["guide", "late"]]);
 	});
 
@@ -147,11 +131,11 @@ describe(`composer pi:send packets (seed ${SEED})`, () => {
 		["empty text", packet("queue", "")],
 		["an empty value", "\x1b_pi:send;\x1b\\"],
 	])("ignores %s with one status line and no change to the draft", (_case, data) => {
-		const { term, sent, statuses, editor } = start();
-		term.sendInput(data);
+		const { sent, statuses, editor } = start();
+		editor.handlePacket(data, false);
 		expect(sent).toEqual([]);
 		expect(statuses.length).toBe(1);
-		expect(editor.getText()).toBe("my draft");
+		expect(editor.text()).toBe("my draft");
 	});
 });
 
@@ -160,6 +144,7 @@ describe("InteractiveMode pi:send handler", () => {
 	let authStorage: AuthStorage | undefined;
 	let session: AgentSession | undefined;
 	let mode: InteractiveMode | undefined;
+	let term: ModeTerminal;
 
 	beforeAll(() => {
 		initTheme();
@@ -168,6 +153,8 @@ describe("InteractiveMode pi:send handler", () => {
 	afterEach(async () => {
 		vi.restoreAllMocks();
 		mode?.stop();
+		await mode?.shell.stop();
+		term?.dispose();
 		await session?.dispose();
 		authStorage?.close();
 		tempDir?.removeSync();
@@ -193,7 +180,8 @@ describe("InteractiveMode pi:send handler", () => {
 			settings: Settings.isolated(),
 			modelRegistry,
 		});
-		mode = new InteractiveMode(session, "test");
+		term = createModeTerminal();
+		mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, term.frame);
 		const theSession = session;
 		const calls: unknown[][] = [];
 		const waiters: { count: number; resolve: () => void }[] = [];
@@ -242,7 +230,7 @@ describe("InteractiveMode pi:send handler", () => {
 
 	it("sends a notice as one display-only custom message once the session is idle, with no prompt and no turn", async () => {
 		const h = await harness();
-		h.mode.ui.injectDebugInput(packet("notice", "n"));
+		h.mode.shell.input({ type: "apc", raw: packet("notice", "n") });
 		await h.settled(2);
 		for (let i = 0; i < 20; i++) await Promise.resolve();
 		// No deliverAs and no triggerTurn: an idle session appends and paints it without a turn.
@@ -252,9 +240,9 @@ describe("InteractiveMode pi:send handler", () => {
 
 	it("keeps arrival order around a notice at an idle session", async () => {
 		const h = await harness();
-		h.mode.ui.injectDebugInput(packet("queue", "q1"));
-		h.mode.ui.injectDebugInput(packet("notice", "n"));
-		h.mode.ui.injectDebugInput(packet("queue", "q2"));
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "q1") });
+		h.mode.shell.input({ type: "apc", raw: packet("notice", "n") });
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "q2") });
 		await h.settled(4);
 		expect(h.calls).toEqual([
 			["prompt", "q1", "followUp"],
@@ -267,8 +255,8 @@ describe("InteractiveMode pi:send handler", () => {
 	it("holds a notice until a busy session is idle, and a later guide still steers the running turn", async () => {
 		const h = await harness(false, true);
 		Object.defineProperty(h.session, "isStreaming", { get: () => true, configurable: true });
-		h.mode.ui.injectDebugInput(packet("notice", "n"));
-		h.mode.ui.injectDebugInput(packet("guide", "g"));
+		h.mode.shell.input({ type: "apc", raw: packet("notice", "n") });
+		h.mode.shell.input({ type: "apc", raw: packet("guide", "g") });
 		await h.settled(2);
 		for (let i = 0; i < 20; i++) await Promise.resolve();
 		expect(h.calls).toEqual([["waitForIdle"], ["prompt", "g", "steer"]]);
@@ -324,9 +312,9 @@ describe("InteractiveMode pi:send handler", () => {
 
 	it("maps queue to followUp, guide to steer, and stop to abort, waitForIdle, then prompt", async () => {
 		const h = await harness();
-		h.mode.ui.injectDebugInput(packet("queue", "q"));
-		h.mode.ui.injectDebugInput(packet("guide", "g"));
-		h.mode.ui.injectDebugInput(packet("stop", "s"));
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "q") });
+		h.mode.shell.input({ type: "apc", raw: packet("guide", "g") });
+		h.mode.shell.input({ type: "apc", raw: packet("stop", "s") });
 		await h.settled(5);
 		expect(h.calls).toEqual([
 			["prompt", "q", "followUp"],
@@ -340,8 +328,8 @@ describe("InteractiveMode pi:send handler", () => {
 
 	it("keeps arrival order: a queue packet right after a stop waits until the late abort and waitForIdle end", async () => {
 		const h = await harness(true);
-		h.mode.ui.injectDebugInput(packet("stop", "stop text"));
-		h.mode.ui.injectDebugInput(packet("queue", "queue text"));
+		h.mode.shell.input({ type: "apc", raw: packet("stop", "stop text") });
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "queue text") });
 		await h.settled(1);
 		// Give an unchained queue prompt every microtask it would need to overtake the stop.
 		for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -358,12 +346,13 @@ describe("InteractiveMode pi:send handler", () => {
 
 	it("runs while a dialog is open and leaves the draft alone", async () => {
 		const h = await harness();
-		h.mode.editor.setText("draft");
-		vi.spyOn(h.mode.ui, "hasOverlay").mockReturnValue(true);
-		h.mode.ui.injectDebugInput(packet("guide", "while a dialog is open"));
+		h.mode.composer.setText("draft");
+		const dialog = h.mode.shell.overlays.show(() => new Composer().node);
+		h.mode.shell.input({ type: "apc", raw: packet("guide", "while a dialog is open") });
 		await h.settled(1);
 		expect(h.calls).toEqual([["prompt", "while a dialog is open", "steer"]]);
-		expect(h.mode.editor.getText()).toBe("draft");
+		expect(h.mode.composer.text()).toBe("draft");
+		dialog.close();
 	});
 
 	it("holds a packet sent during startup until main.ts admits the start prompt, so its turn publishes state", async () => {
@@ -383,7 +372,7 @@ describe("InteractiveMode pi:send handler", () => {
 				.mockResolvedValue({ stdout: "", stderr: "", exitCode: 0, ok: true } as ptree.ExecResult);
 			vi.spyOn(vcs, "repo").mockReturnValue(null);
 			vi.spyOn(vcs, "git").mockReturnValue(null);
-			h.mode.ui.injectDebugInput(packet("queue", "follow-up"));
+			h.mode.shell.input({ type: "apc", raw: packet("queue", "follow-up") });
 			await h.mode.init({ suppressWelcomeIntro: true, spawnStart: true });
 			for (let i = 0; i < 20; i++) await Promise.resolve();
 			expect(h.calls).toEqual([]);
@@ -435,7 +424,8 @@ describe("InteractiveMode pi:send handler", () => {
 			extensionRunner: extensionRunner as never,
 		});
 		const s = session;
-		mode = new InteractiveMode(s, "test");
+		term = createModeTerminal();
+		mode = new InteractiveMode(s, "test", undefined, undefined, undefined, undefined, term.frame);
 		const showError = vi.spyOn(mode, "showError").mockImplementation(() => {});
 		const promptCalls: string[] = [];
 		const finished = new Map<string, PromiseWithResolvers<void>>();
@@ -485,15 +475,15 @@ describe("InteractiveMode pi:send handler", () => {
 			release.resolve();
 			await done;
 		});
-		h.mode.editor.setText("");
-		h.mode.ui.injectDebugInput(packet("queue", "first"));
+		h.mode.composer.setText("");
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "first") });
 		await reached.promise;
-		h.mode.ui.injectDebugInput(packet("stop", "second"));
+		h.mode.shell.input({ type: "apc", raw: packet("stop", "second") });
 		await h.promptDone("second");
 		await h.session.waitForIdle();
 		expect(h.promptCalls).toEqual(["first", "first", "second"]);
 		expect(h.showError).not.toHaveBeenCalled();
-		expect(h.mode.editor.getText()).toBe("");
+		expect(h.mode.composer.text()).toBe("");
 		expect(h.userTexts()).toEqual(["first", "second"]);
 	});
 
@@ -506,10 +496,10 @@ describe("InteractiveMode pi:send handler", () => {
 			turnRuns.resolve();
 			return { content: ["Slow"], delayMs: 60_000 };
 		});
-		h.mode.ui.injectDebugInput(packet("queue", "running"));
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "running") });
 		await turnRuns.promise;
-		h.mode.ui.injectDebugInput(packet("queue", "A"));
-		h.mode.ui.injectDebugInput(packet("stop", "B"));
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "A") });
+		h.mode.shell.input({ type: "apc", raw: packet("stop", "B") });
 		await h.promptDone("B");
 		await h.session.waitForIdle();
 		expect(h.userTexts()).toEqual(["running", "A", "B"]);
@@ -525,13 +515,13 @@ describe("InteractiveMode pi:send handler", () => {
 			turnRuns.resolve();
 			return { content: ["Slow"], delayMs: 60_000 };
 		});
-		h.mode.ui.injectDebugInput(packet("queue", "running"));
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "running") });
 		await turnRuns.promise;
-		h.mode.ui.injectDebugInput(packet("guide", "A"));
+		h.mode.shell.input({ type: "apc", raw: packet("guide", "A") });
 		await h.promptDone("A");
 		// The slow turn has not taken A from the steering queue.
 		expect(h.session.agent.peekSteeringQueue().length).toBe(1);
-		h.mode.ui.injectDebugInput(packet("stop", "B"));
+		h.mode.shell.input({ type: "apc", raw: packet("stop", "B") });
 		await h.promptDone("B");
 		await h.session.waitForIdle();
 		expect(h.userTexts()).toEqual(["running", "A", "B"]);
@@ -556,12 +546,12 @@ describe("InteractiveMode pi:send handler", () => {
 			release.resolve();
 			await done;
 		});
-		h.mode.ui.injectDebugInput(packet("queue", "first"));
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "first") });
 		await reached.promise;
-		h.mode.ui.injectDebugInput(packet("guide", "A"));
+		h.mode.shell.input({ type: "apc", raw: packet("guide", "A") });
 		await h.promptDone("A");
 		expect(h.session.agent.peekSteeringQueue().length).toBe(1);
-		h.mode.ui.injectDebugInput(packet("stop", "B"));
+		h.mode.shell.input({ type: "apc", raw: packet("stop", "B") });
 		await h.promptDone("B");
 		await h.session.waitForIdle();
 		expect(h.userTexts()).toEqual(["first", "A", "B"]);
@@ -585,7 +575,7 @@ describe("InteractiveMode pi:send handler", () => {
 			},
 		);
 		const h = await realHarness({ content: ["Done"] }, runner);
-		h.mode.ui.injectDebugInput(packet("queue", "/someext arg"));
+		h.mode.shell.input({ type: "apc", raw: packet("queue", "/someext arg") });
 		await h.promptDone("/someext arg");
 		await h.session.waitForIdle();
 		expect(handler).not.toHaveBeenCalled();

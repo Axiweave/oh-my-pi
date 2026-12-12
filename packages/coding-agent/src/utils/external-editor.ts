@@ -7,8 +7,9 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { matchesKey, type Terminal, wrapTmuxPassthrough } from "@oh-my-pi/pi-tui";
-import { hasTerminalMultiplexerSession } from "@oh-my-pi/pi-tui/terminal-multiplexer";
+import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
+import { hasMultiplexerSession } from "@oh-my-pi/pi-tui/driver/mux/detect";
+import { wrapTmuxPassthrough } from "@oh-my-pi/pi-tui/driver/mux/tmux";
 import { $env, $which, Snowflake } from "@oh-my-pi/pi-utils";
 
 /**
@@ -29,23 +30,6 @@ export function getEditorCommand(): string | undefined {
 	return undefined;
 }
 
-/**
- * Names the editor {@link getEditorCommand} launches for UI labels ("Edit in
- * Notepad", "Edit in nvim"): the command's program without its directory,
- * quotes or Windows executable extension. `undefined` when none is resolved.
- */
-export function getEditorName(command = getEditorCommand()): string | undefined {
-	if (!command) return undefined;
-	const quote = command[0] === '"' || command[0] === "'" ? command[0] : undefined;
-	const program = quote ? command.slice(1).split(quote)[0] : command.split(/\s+/)[0];
-	const name = path.win32
-		.basename(program ?? "")
-		.replace(/\.(exe|cmd|bat|com)$/i, "")
-		.trim();
-	if (!name) return undefined;
-	return name.toLowerCase() === "notepad" ? "Notepad" : name;
-}
-
 export interface OpenInEditorOptions {
 	/** File extension for the temp file (default: ".md"). */
 	extension?: string;
@@ -60,11 +44,10 @@ export interface OpenInEditorHandoffOptions extends OpenInEditorOptions {
 	apply?: (text: string) => void | Promise<void>;
 }
 
-/** The subset of TUI the handoff needs; the real TUI satisfies it structurally. */
+/** The editor keeps input active until a local subprocess needs the terminal. */
 export interface EditorHost {
-	terminal: Pick<Terminal, "write">;
-	stop(): void;
-	start(): void;
+	writeTerminal?(data: string): void;
+	suspend<R>(run: () => Promise<R>): Promise<R>;
 }
 
 /** Milliseconds an attached client has to acknowledge a request. */
@@ -101,11 +84,13 @@ export function handleEditorInput(data: string): { consume: true } | undefined {
 		}
 		return { consume: true };
 	}
+	if (!armed && !pending) return undefined;
+	const key = decodeKey(data, { kitty: true, backspaceIsCtrl: false });
 	if (armed) {
-		if (!armed.seen && matchesKey(data, armed.key)) armed.seen = true;
+		if (!armed.seen && key?.kind !== "release" && key?.id === armed.key) armed.seen = true;
 		else armed = undefined;
 	}
-	if (pending && matchesKey(data, "ctrl+c")) {
+	if (pending && key?.kind !== "release" && key?.id === "ctrl+c") {
 		settle("cancel");
 		return { consume: true };
 	}
@@ -215,9 +200,9 @@ export async function openInEditor(
 		await Bun.write(tmpFile, content);
 
 		// A request without a nonce never opens a buffer in any client, so it is not offered.
-		if (options.origin !== "") {
+		if (options.origin !== "" && ui.writeTerminal) {
 			const request = `\x1b]52;e;${quoteOscArg("omp-ade-session-editor-request")} ${quoteOscArg(id)} ${quoteOscArg(options.origin)} ${quoteOscArg(tmpFile)}\x1b\\`;
-			ui.terminal.write(hasTerminalMultiplexerSession("tmux") ? wrapTmuxPassthrough(request) : request);
+			ui.writeTerminal(hasMultiplexerSession("tmux", Bun.env) ? wrapTmuxPassthrough(request) : request);
 			const offered = await waitForAnswer(EDITOR_ACK_TIMEOUT_MS);
 			if (offered === "cancel") return null;
 			if (offered === "ack") {
@@ -231,12 +216,9 @@ export async function openInEditor(
 		pending = undefined;
 		const editorCmd = getEditorCommand();
 		if (!editorCmd) return undefined;
-		ui.stop();
-		try {
+		return await ui.suspend(async () => {
 			return (await openEditorOnPath(editorCmd, tmpFile)) === 0 ? await readEdited() : null;
-		} finally {
-			ui.start();
-		}
+		});
 	} finally {
 		pending = undefined;
 		try {

@@ -27,7 +27,7 @@ It covers runtime behavior as implemented today, including precedence, invalid-d
 Task agents normalize into `AgentDefinition` (`src/task/types.ts`):
 
 - required `name`, `description`, and `systemPrompt`
-- optional `tools`, `spawns`, prioritized `model` list, `thinkingLevel`, `output`, `blocking`, `structured`, `autoloadSkills`, `readSummarize`, `prewalk`, `advisor`
+- optional `tools`, `spawns`, `mcp`, prioritized `model` list, `thinkingLevel`, `output`, `blocking`, `structured`, `autoloadSkills`, `skills`, `readSummarize`, `memory`, `prewalk`, `advisor`
 - `source`: `"bundled" | "user" | "project"` (extension agents are tagged with their extension root's project/user level)
 - optional `filePath`
 
@@ -37,15 +37,19 @@ Parsing comes from frontmatter via `parseAgentFields()` (`src/discovery/helpers.
 - `main` and `sub` are reserved names (checked after trimming and lowercasing); definitions using them are invalid
 - `tools` accepts CSV or array; legacy tool aliases are normalized and mixed arrays retain their string entries. Omitted or YAML-null `tools` selects the default built-in toolset. Any other declaration with no tool names (including `tools: []`, empty CSV, or malformed scalar/array values) selects no built-ins. Structured children still receive the required `yield` tool; MCP, extension, and custom tools remain additive.
 - `spawns` accepts `*`, CSV, or array
+- `mcp` selects the MCP servers (names as configured in `mcp.json`) the subagent sees: omitted, `*` or `true` = every server its spawner sees; `none`, `false` or `[]` = none; otherwise a CSV or array of server names. Any other value, including YAML-null (an empty `mcp:`), grants no server. It is separate from `tools`, which never governs MCP tools. Out-of-scope servers are absent entirely: no tools, server instructions, `mcp://`/`skill://` resources, or Cursor resource frames. The scope only narrows down the spawn tree (a child sees the intersection of its own `mcp` and every ancestor's), persists in `session_init` for cold revival, and a scoped session never runs its own MCP discovery. Names matching no known server log a warning at spawn. Bundled agents declare no `mcp`, so they inherit every server unless restricted. The settings-only record `task.agentMcp` (agent name → the same values) replaces an agent's frontmatter `mcp:` without unpacking it, e.g. `task.agentMcp: { scout: none, reviewer: [github] }`; agents without an entry keep their frontmatter, and the spawner's scope still narrows the result.
 - backward-compat behavior: if `spawns` missing but `tools` includes `task`, `spawns` becomes `*`
 - `output` is passed through as opaque schema data
+- `memory: false` cuts the subagent off from the memory bank, so a reviewer does not recall the implementer's notes or save its verdict back into them — `runSubprocess` applies `memory.backend: off` and `autolearn.enabled: false` on the child's isolated settings: no `<memories>` recall or memory instructions, no memory tools, `learn`, or `manage_skill`, and no auto-learn capture. Revived subagents keep it. When absent, the child inherits the parent's memory settings.
 - `read-summarize: false` (normalized to `readSummarize`) disables structural summaries for the subagent's `read` tool — `runSubprocess` applies a `read.summarize.enabled: false` override on the child's isolated settings (`src/task/executor.ts`). `scout` ships with it disabled. When absent, the child inherits the parent's read-summary setting.
 - `model` accepts one selector, CSV, or an array. Entries are tried in order after role aliases are expanded.
-- `thinking-level` / `thinking` selects the agent's configured effort. When `task.enableEffort` (default `false`) exposes it, a task item's `effort` (`low`, `medium`, `high`, `xhigh`, `max`, the `auto` mode ladder) takes precedence at launch. OMP maps level i of 5 to the first of the selected model's n eligible levels whose position k/n is at least i/5; eligible levels are the supported levels at or above `low`, or all levels if none reach `low`. It then clamps the result to `task.maxEffort` (default `max`). The ceiling is carried across retry-fallback model switches. If the selected model has no supported effort at or below the ceiling, the spawn fails; models without a controllable effort surface instead fall back to their normal selector.
+- `thinking-level` / `thinking` selects the agent's configured effort. When `task.enableEffort` (default `false`) exposes it, a task item's `effort` (`low`, `medium`, `high`, `xhigh`, `max`, the `auto` mode ladder) takes precedence at launch. OMP maps level i of 5 to the first of the selected model's n eligible levels whose position k/n is at least i/5; eligible levels are the supported levels at or above `low`, or all levels if none reach `low`. It then clamps the result to `task.maxEffort` (default `max`). The longest matching `task.maxEffortByModel` key can lower this ceiling. OMP also applies the ceiling on retry. If the selected model has no supported effort at or below the ceiling, the spawn fails; models without a controllable effort surface instead fall back to their normal selector.
 - `blocking: true` makes the parent wait for that agent even when async task execution is enabled
 - `structured: true` keeps structured results for that agent while `task.structured` (default `false`) is off: its task spawns get the `yield` tool and resolve their output schema exactly as with `task.structured: true` (see [structured-output precedence](#model-and-structured-output-precedence)). With `task.structured` on, the field changes nothing; `false` or absent follows the setting. The caller-side `outputSchema`/`schemaMode` task parameters stay hidden while the setting is off. The decision is made from the resolved agent in `resolveEffectiveSubagentPolicy()`, so plan-mode spawns keep it, and cold revival restores `yield` from the child's persisted tool list.
 - `autoloadSkills` names skills from the parent session to inject before the first child prompt; unknown names are ignored
-- `prewalk: true` starts the subagent on its resolved model and hands off to the default prewalk target (the `smol` role) at its first edit/write, exactly like the session-level `--prewalk`; a string value (e.g. `prewalk: "@smol"` or `prewalk: "openai/gpt-5-mini"`) picks a custom target. `prewalk: "@@"` keeps the subagent's own resolved model and runs only the plan/todo/checklist flow; `@@:<level>` also changes the thinking level at the handoff. The `task.agentPrewalk` settings record (agent name → `"on"` / `"off"` / pattern, configured per agent from the `/agents` hub via its prewalk strip) overrides the frontmatter. Resolution happens in `runSubprocess` (`src/task/executor.ts`). An unavailable target is skipped instead of failing the spawn. A resolved target is skipped only when both its model identity and its effective thinking mode/level match the starting selection after model clamping; a same-model effort downgrade is a real hand-off and still arms and switches at the first edit/write. `@@` is never skipped this way.
+- `skills` is an allowlist of the parent session's skills the subagent receives: a CSV string or array of exact names or `Bun.Glob` patterns, matched against the skill name as `skills.includeSkills` does (`review-*`, `my-plugin/*`). Omitted or YAML-null passes every parent skill; `skills: []`, an empty string, or any value that yields no names passes none. An excluded skill is absent from the subagent's system prompt and `skill://` registry. `autoloadSkills` still resolves against the parent's full list: an autoloaded skill outside the allowlist is injected and readable through `skill://`, but not listed in the prompt. `session_init` records the resulting list, so cold revival restores it instead of rediscovering every skill. Applied in `runSubprocess` (`src/task/executor.ts`), so task, eval `agent()` and `workpool()` spawns all honor it
+- `prewalk: true` starts the subagent on its resolved model and hands off to the default prewalk target (the `smol` role) at its first edit/write, after the [todo gate](./prewalk.md#handoff-trigger) opens; a string value (e.g. `prewalk: "@smol"` or `prewalk: "openai/gpt-5-mini"`) picks a custom target. `prewalk: "@@"` keeps the subagent's own resolved model and runs only the plan/todo/checklist flow; `@@:<level>` also changes the thinking level at the handoff. The `task.agentPrewalk` settings record (agent name → `"on"` / `"off"` / pattern, configured per agent from the `/agents` hub via its prewalk strip) overrides the frontmatter. Resolution happens in `runSubprocess` (`src/task/executor.ts`). An unavailable target is skipped instead of failing the spawn. A resolved target is skipped only when both its model identity and its effective thinking mode/level match the starting selection after model clamping; a same-model effort downgrade is a real hand-off and still arms and switches at the first edit/write. `@@` is never skipped this way.
+- `task.agentPrewalkAuto` is a settings-only record (agent name → `"on"` / `"off"` / pattern; no frontmatter field) that judges per assignment instead of arming unconditionally. For an agent whose frontmatter, `task.prewalk` and `task.agentPrewalk` resolve to nothing, an entry of `"on"` or a pattern sends the assignment text once to the same native judge used by auto-prewalk, at spawn; `"on"` hands off to `prewalk.autoTarget` and any other value is the target model pattern or role. An unconditional prewalk wins and is never judged. See [Subagent prewalk](./prewalk.md#subagent-prewalk).
 - `advisor: true` pairs spawned sessions of the agent with an advisor running the model resolved for the `advisor` role; a string value (e.g. `advisor: "deepseek/deepseek-v4-flash"` or `advisor: "@smol:high"`) sets an explicit advisor model pattern (optional `:level` suffix), applied as the spawned session's `modelRoles.advisor`. The `task.agentAdvisor` settings record (agent name → `"on"` / `"off"` / pattern, configured per agent from the `/agents` hub via its advisor strip) overrides the frontmatter. Resolution happens in `runSubprocess` (`src/task/executor.ts`); subagents default to no advisor, and the effective opt-in is persisted in `session_init` so cold revival restores it.
 
 ## Role-backed custom agents
@@ -102,6 +106,20 @@ Tagging a model never rewrites the model-facing `task` description mid-session: 
 
 Pseudonyms survive `/resume`; rewinding before a model's first mention frees its number. Repeating a selector reuses its pseudonym. Unknown selectors remain literal, as do mentions in `!`/`$` local-execution drafts. Tokens require whitespace boundaries: autocomplete adds the trailing space. When two models share a display name in one draft, the second remains a literal selector to avoid ambiguous expansion.
 
+### Effort level suffix
+
+A tag can set the subagent's initial effort with a level suffix on the full selector, such as `^anthropic/claude-opus-5-5:high`. In the composer, typing `:` after a mention lists the supported levels of the three best-ranked models for the text before the colon. For example, type `^opus:` and pick a row to insert `^anthropic/claude-opus-5-5:high`. Model ids that contain the typed text, such as `qwen3:8b` or `glm-4.7:max`, are listed before the level rows. Registration needs the exact `provider/id`, with or without a level. The chip shows the level ("Claude Opus 5.5 · high"), and each model and level pair gets its own pseudonym: tagging one model at `high` and at `low` in one session gives `m1` and `m2`.
+
+- Without a level, the agent follows the normal task effort policy: the task template's `auto` thinking, or the task item's `effort` hint when `task.enableEffort` exposes it. `:auto` is the same tag as no suffix.
+- A level on a tag sets the initial effort. An explicit task `effort` takes precedence.
+- A [per-call `model`](#per-call-model) can override the tagged model. Omit `model` and `effort` to use the tagged selection.
+- Some routes still change the model or the level before launch: `task.agentModelOverrides`, a `before_subagent_spawn` handler that replaces the model patterns, and auth fallback to the parent session's model.
+- After launch, `/effort` on a focused subagent, a prewalk hand-off, or a retry fallback can change the level, as for any subagent.
+- Only levels the model supports register a tag; `:off`, `:inherit`, unsupported levels, and an abbreviation whose full selector is another model's id (`:ma` beside a literal `…:max` model) stay literal text.
+- Tags accept the same unambiguous abbreviations as `--thinking`. The chip shows the full name. For example, `:hi` means `high`.
+- The task field takes a full level name, not an abbreviation. For example, `effort: "max"` requests the highest supported level, subject to the task effort ceiling.
+- To set the initial level yourself, add the suffix to the tag. A request in prose does not set the level.
+
 Session definitions are appended after discovered agents, so an existing agent with the same name wins. Normal spawn restrictions and model-override precedence still apply. Synthetic prompts cannot register models.
 
 ## Watch running agents
@@ -133,7 +151,7 @@ Bundled agents are embedded at build time (`src/task/agents.ts`) using text impo
 `EMBEDDED_AGENT_DEFS` defines:
 
 - `scout`, `reviewer`, and `security-reviewer` from prompt files
-- `task` and `sonic` from the shared `task.md` body plus injected frontmatter; no bundled agent sets `prewalk` — the generic `task` agent's hand-off is armed by the `task.prewalk` setting (default off), or per agent via `/agents` / `task.agentPrewalk` / user agent frontmatter
+- `task` and `sonic` from the shared `task.md` body plus injected frontmatter; no bundled agent sets `prewalk` — the generic `task` agent's hand-off is armed by the `task.prewalk` setting (default off), or per agent via `/agents` / `task.agentPrewalk` / user agent frontmatter, or judged per assignment via `task.agentPrewalkAuto`
 
 Loading path:
 
@@ -145,7 +163,7 @@ Because bundled parsing uses `level: "fatal"`, unrecoverable YAML errors or inva
 
 ## Filesystem and plugin discovery
 
-`discoverAgents(cwd, home, extensionRoots?)` (`src/task/discovery.ts`) merges agents from OMP-native roots, OMP extension packages, and Claude marketplace plugin roots before appending bundled definitions. Direct cross-harness roots such as `.claude/agents`, `.codex/agents`, and `.gemini/agents` are intentionally skipped — their frontmatter schema is not the OMP task-agent contract (`TASK_AGENT_CONFIG_SOURCE = ".omp"` filters the native config-dir lists).
+`discoverAgents(cwd, home, extensionRoots?)` (`src/task/discovery.ts`) merges agents from OMP-native roots, OMP extension packages, and Claude marketplace plugin roots before appending bundled definitions. Direct cross-harness roots such as `.claude/agents`, and `.codex/agents` are intentionally skipped — their frontmatter schema is not the OMP task-agent contract (`TASK_AGENT_CONFIG_SOURCE = ".omp"` filters the native config-dir lists).
 
 ### Discovery inputs and precedence
 
@@ -156,12 +174,12 @@ Because bundled parsing uses `level: "fatal"`, unrecoverable YAML errors or inva
    - the session's effective `extensions:` array, in its configured order
    - installed npm/link plugins
      Project and user `extensions:` arrays are not concatenated: settings use array-replacement precedence. Session overlays/runtime overrides and the configured array's project/user provenance are preserved. In `explicit-only` mode (`--no-extensions` or SDK `disableExtensionDiscovery`), only explicit roots contribute this package surface; file entrypoints have no `agents/` subdirectory to scan.
-4. Claude marketplace plugin roots (`listClaudePluginRoots(home, cwd)`) with `agents/` subdirs — only when `isProviderEnabled("claude-plugins")`; project-scope plugins sort before user-scope. User-scope roots additionally require the `claude-plugins` or `claude` user source to be enabled (`isUserSourceEnabled`: normally via `enabledProviders`, e.g. `["claude-plugins"]`; `claude` is also enabled implicitly when `CLAUDE_CONFIG_DIR` is set), except roots whose origin is not the foreign `~/.claude/plugins` tree (omp's own installs with `origin: "omp"` and `--plugin-dir` roots) — mirroring the skills path's exemption.
+4. Marketplace plugin roots (`listClaudePluginRoots(home, cwd)`: OMP marketplace installs, the project plugin registry, and `--plugin-dir` roots) with `agents/` subdirs — only when `isProviderEnabled("claude-plugins")`; project-scope plugins sort before user-scope. Claude Code's own `~/.claude/plugins` registry is not read.
 5. Bundled agents (`loadBundledAgents()`)
 
 The OMP extension-package surface is disabled when the `omp-plugins` capability provider is disabled. Marketplace roots are excluded from `listOmpExtensionRoots` and enter only through the separately gated Claude-plugin path.
 
-Claude-dialect plugin agents discard their frontmatter `model` so Claude aliases are not misread as OMP selectors. This applies to foreign Claude roots and packages whose manifest declares the Claude format, including OMP installs or `--plugin-dir` roots. OMP-native and Agent-Plugins-standard packages retain their model selectors.
+Claude-dialect plugin agents discard their frontmatter `model` so Claude aliases are not misread as OMP selectors, and translate their `tools` from Claude Code names (`Read`, `WebFetch`, `TodoWrite`, `AskUserQuestion`, `MultiEdit`, `Agent`, …) into OMP built-ins, leaving names with no equivalent such as `ExitPlanMode` untouched. They also discard `skills`: in Claude Code that field preloads the named skills (OMP's `autoloadSkills`) and limits nothing. All three apply to foreign Claude roots and to plugin roots whose manifest declares the Claude format, including OMP installs or `--plugin-dir` roots. The exception is an OMP extension package (`extensions`, `--extension`, an npm or linked plugin) whose manifest declares the Claude format: it discards `skills` but keeps its model selectors and tool names as written. OMP-native and Agent-Plugins-standard packages keep their model selectors, OMP tool names and `skills` allowlist.
 
 ## Merge and collision rules
 
@@ -229,7 +247,9 @@ For task dispatch, model precedence is:
 4. The agent frontmatter's prioritized `model` list.
 5. The parent's active model, then its configured/default model fallback.
 
-This fork retains per-call model selection.
+### Per-call `model`
+
+Use one selector or an ordered array, for example `["@smol", "@default"]`.
 Role aliases in the first four sources expand through `modelRoles`, except `@default` (equivalently `*`).
 `@default` selects the parent's live model instead of `modelRoles.default`.
 The per-call selector wins over review-plan remapping, saved agent overrides, and frontmatter.
@@ -239,6 +259,11 @@ Use `@default` instead of the ambiguous literals `default` or `inherit`.
 An empty selection or a selector with no available match fails the spawn and names the selector.
 The resolver does not silently select a lower-precedence source.
 For a task batch, set `model` on each task item. A top-level batch `model` remains invalid.
+
+OMP tries the selected models in order for working credentials. If none qualifies, the spawn fails. Include `@default` to try the parent model.
+The list controls the initial selection only. Configured retry chains, account pools, and the cyber allowlist still apply.
+
+A task item's `effort` takes precedence over a `:level` suffix. Without either, the agent's configured effort takes precedence over inherited effort.
 
 After policy resolution, the `before_subagent_spawn` extension hook runs once for the actual dispatch. It can block the spawn or replace the resolved model patterns; a routing note is carried into progress metadata.
 
@@ -282,7 +307,7 @@ provider: … restricted to its OAuth account pool` instead of borrowing another
 list allows no account. Saved resets about to expire are still salvaged on every account, because
 salvage serves the account that holds the reset. Pools do not pick models, so model and retry-fallback policy still decide
 which provider the child calls. The pool covers every key lookup the agent makes, whatever provider
-session id it carries: fresh or reset sessions, advisors, title generation, skill compression, and
+session id it carries: fresh or reset sessions, advisors, title generation, MCP namespace hint compression, and
 subagents it spawns without their own entry (an entry of their own replaces it). Vibe workers take
 the pool from their first turn, and a parked agent revived in the same process or after a restart
 takes the live entry for its agent name. A custom SDK `getApiKey` resolver bypasses pools.
@@ -293,7 +318,7 @@ Runtime output schema precedence is:
 2. agent frontmatter `output`
 3. parent session `outputSchema`
 
-The task item's optional `schemaMode` overrides the parent session mode; the default is `permissive`.
+The task item's optional `schemaMode` overrides the parent session mode, which it defaults to (`permissive` unless the session is strict).
 
 These schemas apply only to structured runs. With `task.structured` off (the default), task spawns get no output schema and no `yield` tool and return their final assistant message, except for agents whose definition sets `structured: true`; those resolve the agent `output`, then the parent session schema, because the task item's `outputSchema` is not exposed. Eval `agent()` and workpool spawns are always structured.
 
@@ -336,7 +361,7 @@ If denied: `Cannot spawn '...'. Allowed: ...`.
 
 ### Recursion-depth gating
 
-`task.maxRecursionDepth` defaults to `2`; a negative value disables the cap. The shared policy rejects a spawn when the current task depth has already reached the cap. When a child reaches the cap, `runSubprocess` also removes `task` from its tool list and sets its spawn policy empty.
+`task.maxRecursionDepth` defaults to `1`; a negative value disables the cap. Depth counts from the top-level session (depth `0`), so `0` removes `task` from the top-level session and disables subagents entirely, while `1` allows one generation of subagents that cannot nest. The shared policy rejects a spawn when the current task depth has already reached the cap. When a child reaches the cap, `runSubprocess` also removes `task` from its tool list and sets its spawn policy empty.
 
 For an explicit agent tool list, `runSubprocess` auto-adds `task` when `spawns` is declared and depth permits it. The legacy `exec` entry expands to `bash` plus `eval` when an eval backend is available. A list containing `task` or `bash` also gains `wait` unless the parent requires an exact restricted tool list; tool construction still omits `wait` when there is no async, IRC, or service wake source. Outbound peer messaging requires `write` in the child tool list and IRC enabled; inbound steering does not.
 

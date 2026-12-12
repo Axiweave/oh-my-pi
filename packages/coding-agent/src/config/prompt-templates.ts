@@ -21,14 +21,6 @@ export interface PromptTemplate {
 	source: string; // e.g., "(user)", "(project)", "(project:frontend)"
 }
 
-prompt.registerHelper("jtdToTypeScript", (schema: unknown): string => {
-	try {
-		return jtdToTypeScript(schema);
-	} catch {
-		return "unknown";
-	}
-});
-
 /**
  * Render a subagent output schema inside the `yield` tool's `{ data: … }`
  * argument shape so the model sees the exact call it must make, not just the
@@ -36,7 +28,7 @@ prompt.registerHelper("jtdToTypeScript", (schema: unknown): string => {
  * interface and puts schema fields at the top level of the call, tripping
  * schema validation repeatedly.
  */
-prompt.registerHelper("renderYieldSchema", (schema: unknown): string => {
+prompt.filter("yield_schema", (schema: unknown): string => {
 	let ts: string;
 	try {
 		ts = jtdToTypeScript(schema);
@@ -50,16 +42,16 @@ prompt.registerHelper("renderYieldSchema", (schema: unknown): string => {
 });
 
 const INLINE_ARG_SHELL_PATTERN = /\$(?:ARGUMENTS|@(?:\[\d+(?::\d*)?\])?|\d+)/;
-const INLINE_ARG_SHELL_PATTERN_GLOBAL = new RegExp(INLINE_ARG_SHELL_PATTERN.source, "g");
-const INLINE_ARG_TEMPLATE_PATTERN = /\{\{[\s\S]*?(?:\b(?:arguments|ARGUMENTS|args)\b|\barg\s+[^}]+)[\s\S]*?\}\}/;
-const ARG_SENTINEL_PATTERN = /\uE000(\d+)\uE001/g;
+const SHELL_ARG_PLACEHOLDERS = new RegExp(INLINE_ARG_SHELL_PATTERN, "g");
 
 /**
  * Keep the check source-level and cheap: if the template text contains any explicit
  * inline-arg placeholder syntax, do not append the fallback text again.
  */
 function templateUsesInlineArgPlaceholders(templateSource: string): boolean {
-	return INLINE_ARG_SHELL_PATTERN.test(templateSource) || INLINE_ARG_TEMPLATE_PATTERN.test(templateSource);
+	if (INLINE_ARG_SHELL_PATTERN.test(templateSource)) return true;
+	const names = prompt.parameters(templateSource);
+	return names.has("args") || names.has("arguments") || names.has("ARGUMENTS");
 }
 
 function appendInlineArgsFallback(rendered: string, argsText: string, usesInlineArgPlaceholders: boolean): string {
@@ -70,22 +62,43 @@ function appendInlineArgsFallback(rendered: string, argsText: string, usesInline
 }
 
 /**
- * Render a command or template body with `argsString`. `$1`, `$@`, and `$ARGUMENTS` values
- * go in after the Handlebars pass, so `{{` in user text stays literal. Throws on a malformed template.
+ * Render a user-authored command template with its arguments.
+ *
+ * Shell-style placeholders (`$1`, `$@`, `$ARGUMENTS`) and the template variables `args`,
+ * `ARGUMENTS` and `arguments` all resolve to values, so argument text is never parsed as template
+ * syntax. Arguments are appended when the template names none of them.
+ *
+ * @throws {prompt.TemplateError} on a malformed template.
  */
-export function renderTemplateWithArgs(content: string, argsString: string): string {
-	const args = parseCommandArgs(argsString);
+export function renderArgTemplate(content: string, args: string[], name: string): string {
 	const argsText = args.join(" ");
-	const values: string[] = [];
-	// Private-use sentinels carry each `$` placeholder through the render.
-	const marked = content.replace(INLINE_ARG_SHELL_PATTERN_GLOBAL, match => {
-		values.push(substituteArgs(match, args));
-		return `\uE000${values.length - 1}\uE001`;
-	});
-	const rendered = prompt
-		.render(marked, { args, ARGUMENTS: argsText, arguments: argsText })
-		.replace(ARG_SENTINEL_PATTERN, (_, index: string) => values[Number(index)]);
+	const rendered = prompt.render(
+		content,
+		{ args, ARGUMENTS: argsText, arguments: argsText },
+		{
+			lenient: true,
+			name,
+			*substituteText(literal) {
+				let cursor = 0;
+				for (const match of literal.matchAll(SHELL_ARG_PLACEHOLDERS)) {
+					const start = match.index;
+					if (start > cursor) yield literal.slice(cursor, start);
+					yield { value: substituteArgs(match[0], args) };
+					cursor = start + match[0].length;
+				}
+				if (cursor < literal.length) yield literal.slice(cursor);
+			},
+		},
+	);
 	return appendInlineArgsFallback(rendered, argsText, templateUsesInlineArgPlaceholders(content));
+}
+
+/** A template's description: `frontmatterDescription`, else its first non-empty body line clipped to 60 chars; shared with slash commands. */
+export function templateDescription(frontmatterDescription: string, body: string): string {
+	if (frontmatterDescription) return frontmatterDescription;
+	const firstLine = body.split("\n").find(line => line.trim());
+	if (!firstLine) return "";
+	return firstLine.length > 60 ? `${firstLine.slice(0, 60)}...` : firstLine;
 }
 
 /**
@@ -132,19 +145,8 @@ async function loadTemplatesFromDir(
 						sourceStr = fullSubdir ? `(project:${fullSubdir})` : "(project)";
 					}
 
-					// Get description from frontmatter or first non-empty line
-					let description = String(frontmatter.description || "");
-					if (!description) {
-						const firstLine = body.split("\n").find(line => line.trim());
-						if (firstLine) {
-							// Truncate if too long
-							description = firstLine.slice(0, 60);
-							if (firstLine.length > 60) description += "...";
-						}
-					}
-
-					// Append source to description
-					description = description ? `${description} ${sourceStr}` : sourceStr;
+					const summary = templateDescription(String(frontmatter.description || ""), body);
+					const description = summary ? `${summary} ${sourceStr}` : sourceStr;
 
 					templates.push({
 						name,
@@ -218,5 +220,6 @@ export function expandPromptTemplate(text: string, templates: PromptTemplate[]):
 	if (!template) return text;
 
 	const spaceIndex = text.indexOf(" ");
-	return renderTemplateWithArgs(template.content, spaceIndex === -1 ? "" : text.slice(spaceIndex + 1));
+	const argsString = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1);
+	return renderArgTemplate(template.content, parseCommandArgs(argsString), `/${template.name}`);
 }

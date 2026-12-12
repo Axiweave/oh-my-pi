@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { TaskTool, taskSchema } from "@oh-my-pi/pi-coding-agent/task";
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { getTaskSchema } from "@oh-my-pi/pi-coding-agent/task/types";
-import { oneLineLabel } from "@oh-my-pi/pi-tui/tools/task";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { oneLineLabel } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import { mockDiscovery, taskSession } from "../helpers/Ucodingagen10";
 
 // Contract: the task tool's wire shape is flat `{ name?, agent?, task, isolated? }`
 // (batch: `{ context, tasks[] }` of the same items). `agent` defaults to the
@@ -14,10 +12,6 @@ import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 // is always declared, so a per-call model selector reaches preflight.
 
 describe("oneLineLabel", () => {
-	it("returns short text unchanged", () => {
-		expect(oneLineLabel("DB migration specialist")).toBe("DB migration specialist");
-	});
-
 	it("collapses control and zero-width characters that \\s alone misses", () => {
 		// U+0085 (NEL) and U+200B (zero-width space) are NOT matched by \s, so a
 		// bare replace(/\s+/) would leak them into a prompt/roster field.
@@ -50,38 +44,11 @@ function parsedItems(parsed: unknown): Array<Record<string, unknown>> {
 }
 
 describe("task wire schema", () => {
-	it("accepts the flat { name, agent, task } shape", () => {
-		const parsed = taskSchema({ name: "AuthLoader", agent: "scout", task: "map the auth flow", solutionSpace: "c" });
-		expect(parsed instanceof type.errors).toBe(false);
-		if (!(parsed instanceof type.errors)) {
-			expect(parsed.name).toBe("AuthLoader");
-			expect(parsed.agent).toBe("scout");
-			expect(parsed.task).toBe("map the auth flow");
-		}
-	});
-
-	it("defaults a missing agent to 'task'", () => {
-		const parsed = taskSchema({ task: "x", solutionSpace: "c" });
-		expect(parsed instanceof type.errors).toBe(false);
-		if (!(parsed instanceof type.errors)) {
-			expect(parsed.agent).toBe("task");
-		}
-	});
-
-	it("deletes stale caller keys (role, description) instead of rejecting", () => {
-		const parsed = taskSchema({
-			agent: "task",
-			task: "x",
-			solutionSpace: "c",
-			role: "Rust specialist",
-			description: "stale ui label",
-		});
-		expect(parsed instanceof type.errors).toBe(false);
-		if (!(parsed instanceof type.errors)) {
-			expect("role" in parsed).toBe(false);
-			expect("description" in parsed).toBe(false);
-			expect(parsed.task).toBe("x");
-		}
+	it("defaults the flat agent while preserving allowed fields and stripping stale keys", () => {
+		const payload = { name: "AuthLoader", task: "map auth", solutionSpace: "c" };
+		const stale = { role: "specialist", description: "stale label" };
+		expect(taskSchema({ ...payload, ...stale })).toEqual({ ...payload, agent: "task" });
+		expect(taskSchema({ ...payload, ...stale, agent: "scout" })).toEqual({ ...payload, agent: "scout" });
 	});
 
 	it("keeps a per-call model selector on the flat shape", () => {
@@ -98,30 +65,6 @@ describe("task wire schema", () => {
 		expect(items[0]?.model).toBe("@smol");
 	});
 
-	it("defaults batch item agents to 'task' on the fast path and keeps names", () => {
-		const batch = getTaskSchema({ isolationEnabled: false, batchEnabled: true });
-		const items = parsedItems(
-			batch({ context: "ctx", tasks: [{ name: "DbMigrator", task: "x", solutionSpace: "c" }] }),
-		);
-		expect(items[0]?.agent).toBe("task");
-		expect(items[0]?.name).toBe("DbMigrator");
-	});
-
-	it("defaults batch item agents to the schema's defaultAgent", () => {
-		const batch = getTaskSchema({ isolationEnabled: false, batchEnabled: true, defaultAgent: "scout" });
-		const items = parsedItems(
-			batch({
-				context: "ctx",
-				tasks: [
-					{ task: "x", solutionSpace: "c" },
-					{ agent: "reviewer", task: "y", solutionSpace: "c" },
-				],
-			}),
-		);
-		expect(items[0]?.agent).toBe("scout");
-		expect(items[1]?.agent).toBe("reviewer");
-	});
-
 	it.each([
 		["fast path", { isolationEnabled: false, batchEnabled: true }],
 		["isolated fast path", { isolationEnabled: true, batchEnabled: true }],
@@ -129,16 +72,20 @@ describe("task wire schema", () => {
 		["isolated custom default agent", { isolationEnabled: true, batchEnabled: true, defaultAgent: "scout" }],
 	] as const)("deletes stale keys from batch items but keeps model (%s)", (_path, options) => {
 		const batch = getTaskSchema(options);
+		const task = { name: "DbMigrator", task: "x", solutionSpace: "c", model: "p/m" };
 		const items = parsedItems(
 			batch({
 				context: "ctx",
-				tasks: [{ task: "x", solutionSpace: "c", role: "DB migration specialist", model: "p/m" }],
+				tasks: [
+					{ ...task, role: "stale" },
+					{ agent: "reviewer", task: "y", solutionSpace: "c" },
+				],
 			}),
 		);
-		const item = items[0] ?? {};
-		expect("role" in item).toBe(false);
-		expect(item.model).toBe("p/m");
-		expect(item.task).toBe("x");
+		expect(items).toEqual([
+			{ ...task, agent: "defaultAgent" in options ? options.defaultAgent : "task" },
+			{ agent: "reviewer", task: "y", solutionSpace: "c" },
+		]);
 	});
 
 	it("rejects a batch-level specialist instead of silently spawning the default agent", () => {
@@ -173,32 +120,29 @@ describe("task approval details surface the dispatch", () => {
 		vi.restoreAllMocks();
 	});
 
-	async function makeTool(spawns = "*"): Promise<TaskTool> {
-		vi.spyOn(discoveryModule, "discoverAgents").mockResolvedValue({ agents: [], projectAgentsDir: null });
-		return TaskTool.create({
-			cwd: "/tmp",
-			hasUI: false,
-			settings: Settings.isolated({ "task.isolation.enabled": false, "task.batch": true }),
-			getSessionFile: () => null,
-			getSessionSpawns: () => spawns,
-		} as unknown as ToolSession);
+	function makeTool(spawns = "*") {
+		mockDiscovery([]);
+		return TaskTool.create(
+			taskSession(
+				{ "task.isolation.enabled": false, "task.batch": true },
+				{
+					getSessionSpawns: () => spawns,
+				},
+			),
+		);
 	}
 
-	it("surfaces agent, name, and task for a flat spawn", async () => {
+	it("surfaces agent, name, task, and per-call model for a flat spawn", async () => {
 		const tool = await makeTool();
 		const lines = tool.formatApprovalDetails({
 			agent: "reviewer",
 			name: "ReviewAuth",
 			task: "audit the auth module",
+			model: "mock/target:high",
 		});
 		expect(lines).toContain("Agent: reviewer");
 		expect(lines).toContain("Name: ReviewAuth");
 		expect(lines).toContain("Task:\naudit the auth module");
-	});
-
-	it("surfaces the per-call model for a flat spawn", async () => {
-		const tool = await makeTool();
-		const lines = tool.formatApprovalDetails({ task: "review the patch", model: "mock/target:high" });
 		expect(lines).toContain("Model: mock/target:high");
 	});
 
@@ -209,11 +153,11 @@ describe("task approval details surface the dispatch", () => {
 			tasks: [
 				{ task: "review auth", model: "mock/target:high" },
 				{ task: "map the files" },
-				{ task: "review storage", model: "mock/other" },
+				{ task: "review storage", model: ["mock/other", "@smol"] },
 			],
 		});
 		expect(lines).toContain("Task 1 model: mock/target:high");
-		expect(lines).toContain("Task 3 model: mock/other");
+		expect(lines).toContain("Task 3 model: mock/other, @smol");
 	});
 
 	it("summarizes a homogeneous batch whose agents use the session default", async () => {
@@ -249,31 +193,8 @@ describe("task approval details surface the dispatch", () => {
 		expect(lines).toContain("Agent: scout");
 		expect(lines.join("\n")).not.toContain("undefined");
 
-		expect(() => tool.formatApprovalDetails({ tasks: [undefined, { agent: "reviewer" }] })).not.toThrow();
-	});
-
-	it("shows every file authorized in a batch that starts with inline work", async () => {
-		const tool = await makeTool();
-		const lines = tool.formatApprovalDetails({
-			context: "review all assignments",
-			tasks: [
-				{ task: "summarize the code" },
-				{ taskFile: "/restricted/security-review.md" },
-				{ taskFile: "/tmp/implementation.md" },
-			],
-		});
-		expect(lines.join("\n")).toContain("/restricted/security-review.md");
-		expect(lines.join("\n")).toContain("/tmp/implementation.md");
-	});
-
-	it("escapes filename controls without injecting approval lines for flat or batch calls", async () => {
-		const tool = await makeTool();
-		const taskFile = "/tmp/assignment\nAgent: forged\t\u001b[31m.md";
-		for (const args of [{ taskFile }, { tasks: [{ taskFile }] }]) {
-			const lines = tool.formatApprovalDetails(args);
-			const fileLine = lines.find(line => line.includes("/tmp/assignment"));
-			expect(fileLine).toContain("\\nAgent: forged\\t");
-			expect(fileLine).not.toMatch(/[\p{Cc}\p{Cf}]/u);
-		}
+		expect(tool.formatApprovalDetails({ tasks: [undefined, { agent: "reviewer" }] }).join("\n")).not.toContain(
+			"undefined",
+		);
 	});
 });

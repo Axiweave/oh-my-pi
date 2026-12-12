@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { Agent, type AgentMessage, type AgentTool } from "@oh-my-pi/pi-agent-core";
 import { type } from "@oh-my-pi/omptype";
@@ -21,17 +22,17 @@ import * as siblingSpawn from "@oh-my-pi/pi-coding-agent/session/sibling-spawn";
 import { createTools, type Tool } from "@oh-my-pi/pi-coding-agent/tools";
 import { SpawnSessionTool } from "@oh-my-pi/pi-coding-agent/tools/spawn-session";
 import { isSpawnKickoff } from "@oh-my-pi/pi-coding-agent/modes/speckit-auto";
-import { COMPOSER_DEFAULTS, Composer } from "@oh-my-pi/pi-tui/prompt/composer";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
-import { TempDir } from "@oh-my-pi/pi-utils";
-import { VirtualTerminal } from "../../tui/test/virtual-terminal";
+import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
+import { saveEnv } from "./helpers/t-coding-agen-41";
+import { initTheme } from "../src/ui/theme/service";
+import { __saveDirsForTests, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
 import { $ } from "bun";
 
 const realGit = vcs.git;
 
-type Harness = { mode: InteractiveMode; session: AgentSession; cleanup: () => Promise<void> };
+type Harness = { term: ModeTerminal; mode: InteractiveMode; session: AgentSession; cleanup: () => Promise<void> };
 
-async function createHarness(composer?: Composer): Promise<Harness> {
+async function createHarness(term?: ModeTerminal): Promise<Harness> {
 	resetSettingsForTest();
 	const tempDir = TempDir.createSync("@pi-spawn-command-");
 	await Settings.init({ inMemory: true, cwd: tempDir.path() });
@@ -52,18 +53,22 @@ async function createHarness(composer?: Composer): Promise<Harness> {
 		toolRegistry: new Map<string, Tool>(initialTools.map(tool => [tool.name, tool] as const)),
 		rebuildSystemPrompt: async () => ({ systemPrompt: ["Test"] }),
 	});
-	const mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, undefined, composer);
+	const terminal = term ?? createModeTerminal();
+	const mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, terminal.frame);
 	vi.spyOn(mode, "addMessageToChat").mockReturnValue([]);
-	vi.spyOn(mode, "ensureLoadingAnimation").mockImplementation(() => {});
-	mode.ui.requestRender = vi.fn();
+	vi.spyOn(mode, "ensureWorkingRow").mockImplementation(() => {});
+
 	vi.spyOn(vcs, "repo").mockReturnValue(null);
 	vi.spyOn(vcs, "git").mockReturnValue(null);
 	await mode.init({ suppressWelcomeIntro: true });
 	return {
+		term: terminal,
 		mode,
 		session,
 		cleanup: async () => {
 			mode.stop();
+			await mode.shell.stop();
+			terminal.dispose();
 			await session.dispose();
 			authStorage.close();
 			await tempDir.remove();
@@ -150,10 +155,10 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 		}
 	});
 
-	async function spawnHarness(composer?: Composer) {
+	async function spawnHarness(term?: ModeTerminal) {
 		process.env.ZMX_SESSION = "oa-omp-spawncmd-abc123";
 		delete process.env.OMP_SPAWN_PARENT;
-		h = await createHarness(composer);
+		h = await createHarness(term);
 		vi.spyOn(siblingSpawn, "zmxSessionExecutable").mockResolvedValue("omp");
 		const announce = vi.spyOn(siblingSpawn, "writeSpawnAnnouncement").mockImplementation(() => {});
 		const create = vi.spyOn(siblingSpawn, "createSibling").mockImplementation(async ({ startFile }) => {
@@ -203,6 +208,15 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 	});
 
 	it("speckit follows the commands of B's directory: plain without /speckit.specify, no speckit-auto without every phase", async () => {
+		// Discovery also reads user commands from the home and active agent directories.
+		using home = TempDir.createSync("@pi-spawn-home-");
+		using _env = { [Symbol.dispose]: saveEnv(["HOME", "USERPROFILE"]) };
+		using _dirs = { [Symbol.dispose]: __saveDirsForTests() };
+		process.env.HOME = home.path();
+		process.env.USERPROFILE = home.path();
+		vi.spyOn(os, "homedir").mockReturnValue(home.path());
+		setAgentDir(home.join(".omp", "agent"));
+
 		const { h, create, handler } = await spawnHarness();
 		using bare = TempDir.createSync("@pi-spawn-bare-");
 		using kit = TempDir.createSync("@pi-spawn-kit-");
@@ -347,6 +361,8 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 		expect(await h.mode.handleSpawnCommand("queued")).toBe(true);
 		expect(h.session.agent.peekFollowUpQueue().some(isSpawnKickoff)).toBe(true);
 
+		// The session publishes agent_end only after the stream stops.
+		Reflect.deleteProperty(h.session, "isStreaming");
 		// The run that was in progress ends without the kickoff; it had spawned before.
 		await emit(h, { type: "agent_end", messages: [assistantCalls("spawn_session")] });
 		expect(h.session.isSpawnWindowOpen()).toBe(true);
@@ -354,7 +370,6 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 		h.session.agent.clearFollowUpQueue();
 		await emit(h, { type: "agent_end", messages: [] });
 		expect(h.session.isSpawnWindowOpen()).toBe(false);
-		Reflect.deleteProperty(h.session, "isStreaming");
 		vi.spyOn(h.session, "prompt").mockResolvedValue(true);
 		expect(await h.mode.handleSpawnCommand("again")).toBe(true);
 	});
@@ -406,12 +421,14 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 			await h.session.waitForIdle();
 			expect(h.session.isSpawnWindowOpen()).toBe(false);
 			expect(h.session.agent.peekFollowUpQueue().some(isSpawnKickoff)).toBe(false);
-			expect(h.mode.editor.getText()).toBe("/spawn late request");
+			expect(h.mode.composer.text()).toBe("/spawn late request");
 
 			await h.session.prompt("hello");
 			await h.session.waitForIdle();
 			expect(h.session.messages.some(isSpawnKickoff)).toBe(false);
-			expect(h.session.getLastAssistantMessage()?.content).toEqual([{ type: "text", text: "hi" }]);
+			expect(h.session.getLastAssistantMessage()?.content).toEqual([
+				expect.objectContaining({ type: "text", text: "hi" }),
+			]);
 		});
 	}
 
@@ -430,7 +447,7 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 		expect(warning).toHaveBeenCalledTimes(1);
 		expect(promptSpy.mock.calls[0]![1]).toMatchObject({ displayText: "/spawn second" });
 		expect(h.session.agent.peekFollowUpQueue().some(isSpawnKickoff)).toBe(false);
-		expect(h.mode.editor.getText()).toBe("/spawn first");
+		expect(h.mode.composer.text()).toBe("/spawn first");
 	});
 
 	it("an agent_end while the kickoff is still being sent keeps the window open", async () => {
@@ -445,12 +462,12 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 		const started = h.mode.handleSpawnCommand("slow");
 		await sending.promise;
 
+		Reflect.deleteProperty(h.session, "isStreaming");
 		await emit(h, { type: "agent_end", messages: [] });
 		expect(h.session.isSpawnWindowOpen()).toBe(true);
 		sent.resolve();
 		expect(await started).toBe(true);
 		expect(h.session.isSpawnWindowOpen()).toBe(true);
-		Reflect.deleteProperty(h.session, "isStreaming");
 	});
 
 	describe("overview (mode plan)", () => {
@@ -575,8 +592,8 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 
 	describe("/fork spawn", () => {
 		/** A spawn harness whose A has a saved session file, so fork mode has something to copy. */
-		async function forkHarness(composer?: Composer) {
-			const spawn = await spawnHarness(composer);
+		async function forkHarness(term?: ModeTerminal) {
+			const spawn = await spawnHarness(term);
 			const manager = spawn.h.session.sessionManager;
 			manager.appendMessage({ role: "user", content: "keep this context", timestamp: Date.now() });
 			await manager.ensureOnDisk();
@@ -674,7 +691,7 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 				Object.defineProperty(h.session, "isStreaming", { configurable: true, get: () => true });
 				const confirm = vi.spyOn(h.mode, "showHookConfirm");
 				const forks = watchForks(h);
-				h.mode.ui.injectDebugInput(packet);
+				h.term.feed(packet);
 				expect(forks.run.mock.calls).toEqual([[false]]);
 				await forks.settled();
 				expect(create).toHaveBeenCalledTimes(1);
@@ -684,22 +701,22 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 
 			it("leaves the draft text and cursor unchanged", async () => {
 				const { h, create } = await forkHarness();
-				h.mode.editor.setText("draft text");
-				const cursor = h.mode.editor.getCursor();
+				h.mode.composer.setDraft("draft text");
+				const cursor = h.mode.composer.cursor();
 				const forks = watchForks(h);
-				h.mode.ui.injectDebugInput(packet);
+				h.term.feed(packet);
 				await forks.settled();
 				expect(create).toHaveBeenCalledTimes(1);
-				expect(h.mode.editor.getText()).toBe("draft text");
-				expect(h.mode.editor.getCursor()).toEqual(cursor);
+				expect(h.mode.composer.text()).toBe("draft text");
+				expect(h.mode.composer.cursor()).toEqual(cursor);
 			});
 
 			it("an open dialog blocks the request with a warning", async () => {
 				const { h, create } = await forkHarness();
-				vi.spyOn(h.mode.ui, "hasOverlay").mockReturnValue(true);
+				vi.spyOn(h.mode.shell.overlays, "open").mockReturnValue(true);
 				const warning = vi.spyOn(h.mode, "showWarning").mockImplementation(() => {});
 				const forks = watchForks(h);
-				h.mode.ui.injectDebugInput(packet);
+				h.term.feed(packet);
 				expect(warning.mock.calls).toEqual([["Fork request ignored: close the open dialog first."]]);
 				expect(forks.run).not.toHaveBeenCalled();
 				expect(create).not.toHaveBeenCalled();
@@ -709,7 +726,7 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 				const { h, create } = await forkHarness();
 				expect(await h.mode.handleSpawnCommand("x")).toBe(true);
 				const forks = watchForks(h);
-				h.mode.ui.injectDebugInput(packet);
+				h.term.feed(packet);
 				await forks.settled();
 				expect(create).toHaveBeenCalledTimes(1);
 				expect(h.session.isSpawnWindowOpen()).toBe(true);
@@ -718,8 +735,8 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 			it("two packets back to back create two sessions with different names", async () => {
 				const { h, create } = await forkHarness();
 				const forks = watchForks(h);
-				h.mode.ui.injectDebugInput(packet);
-				h.mode.ui.injectDebugInput(packet);
+				h.term.feed(packet);
+				h.term.feed(packet);
 				await forks.settled();
 				expect(create).toHaveBeenCalledTimes(2);
 				const [first, second] = create.mock.calls.map(([args]) => args.name);
@@ -727,14 +744,11 @@ describe("spawn: sessions per /spawn (FR-001) and the --api-key refusal (FR-020)
 			});
 
 			it("works through a Composer that was started before InteractiveMode adopted it", async () => {
-				const composer = new Composer({
-					terminal: new VirtualTerminal(80, 24),
-					preferences: { ...COMPOSER_DEFAULTS, quiet: true },
-				});
-				composer.start();
-				const { h, create } = await forkHarness(composer);
+				const term = createModeTerminal({ columns: 80, rows: 24 });
+				await term.start();
+				const { h, create } = await forkHarness(term);
 				const forks = watchForks(h);
-				composer.ui.injectDebugInput(packet);
+				term.feed(packet);
 				await forks.settled();
 				expect(create).toHaveBeenCalledTimes(1);
 			});

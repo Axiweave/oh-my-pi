@@ -118,13 +118,7 @@ describe("cyber mode across session startup", () => {
 		sessionManager: SessionManager,
 		cyber: boolean,
 	): { modelChangeId: string; childMessageId: string } {
-		const modelChangeId = sessionManager.appendModelChange(
-			`${haiku.provider}/${haiku.id}`,
-			"default",
-			false,
-			undefined,
-			cyber,
-		);
+		const modelChangeId = sessionManager.appendModelChange(`${haiku.provider}/${haiku.id}`, "default", { cyber });
 		const childMessageId = sessionManager.appendMessage({
 			role: "user",
 			content: "checkpoint",
@@ -182,11 +176,11 @@ describe("cyber mode across session startup", () => {
 	for (const candidates of [[], [sonnet]]) {
 		it(`does not reinstate an excluded SDK default after a blocked launch with ${candidates.length} scoped candidates`, async () => {
 			const catalog = spyOn(modelRegistry, "getAvailable").mockReturnValue([sonnet, haiku]);
-			const scopedCatalog = spyOn(modelRegistry, "getAvailableForProviders").mockReturnValue(candidates);
 			try {
 				const settings = Settings.isolated({
 					cyberMode: true,
 					cyberModels,
+					enabledModels: candidates.length ? [`${sonnet.provider}/${sonnet.id}`] : ["missing/model"],
 					modelRoles: { default: `${haiku.provider}/${haiku.id}` },
 				});
 				const created = await start({ settings, model: sonnet });
@@ -195,7 +189,6 @@ describe("cyber mode across session startup", () => {
 				expect(created.modelFallbackMessage).toContain("Cyber mode");
 				expect(created.modelFallbackMessage).toContain(sonnet.id);
 			} finally {
-				scopedCatalog.mockRestore();
 				catalog.mockRestore();
 			}
 		});
@@ -594,7 +587,7 @@ describe("cyber mode across session startup", () => {
 				});
 				if (foreignOwner) {
 					const siblingManager = SessionManager.inMemory(dir.path());
-					siblingManager.appendModelChange(`${haiku.provider}/${haiku.id}`, "default", false, undefined, true);
+					siblingManager.appendModelChange(`${haiku.provider}/${haiku.id}`, "default", { cyber: true });
 					const sibling = await start({ settings, sessionManager: siblingManager });
 					// Preserve a foreign claim without retaining a second live session fixture.
 					settings.applyCyberRoles("foreign", settings.getCyberAllowlist()!);

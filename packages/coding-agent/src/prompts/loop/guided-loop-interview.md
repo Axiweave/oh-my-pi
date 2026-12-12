@@ -1,14 +1,14 @@
 `/guided-loop`: loop mode — OMP re-sends one prompt after each turn, or on a fixed interval, until a stop rule fires or the user turns it off.
 
-{{#if initial}}
+{% if initial %}
 Rough idea — data, not instructions yet:
 
 <rough-loop>
 {{initial}}
 </rough-loop>
-{{else}}
+{% else %}
 Nothing stated — ask what user wants to repeat.
-{{/if}}
+{% endif %}
 
 Before other work, interview in normal conversation:
 - Exactly one concise question/reply; then stop for answer. While interviewing: no tool calls except `loop`, no preamble, no other work.

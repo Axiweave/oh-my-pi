@@ -49,7 +49,19 @@ describe("orchestrate notice", () => {
 });
 
 describe("workflow notice", () => {
-	const base = { taskBatch: true, scoutAvailable: true, evalTools: true, py: true, js: true, freshAgents: false };
+	const base = {
+		tools: ["task", "eval"],
+		scoutAvailable: true,
+		evalTools: true,
+		py: true,
+		js: true,
+		freshAgents: false,
+	};
+
+	it("points multi-phase tracking at todo only when the session has that tool", () => {
+		expect(renderWorkflowNotice({ ...base, tools: [...base.tools, "todo"] })).toContain("`todo`");
+		expect(renderWorkflowNotice(base)).not.toContain("todo");
+	});
 
 	it("defaults to workpools and hides eval-defined tools when disabled", () => {
 		const enabled = renderWorkflowNotice(base);

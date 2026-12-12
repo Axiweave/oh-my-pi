@@ -91,7 +91,7 @@ export const FORK_API_KEY_REFUSAL =
 export function buildForkChildLaunch(options: ForkChildLaunchOptions): ForkChildLaunch {
 	const { session, sessionManager, settings } = options;
 	const environment = options.environment ?? process.env;
-	const childArgs = restartArgv(options.argv ?? process.argv.slice(2), undefined, FORK_LAUNCH_OVERRIDES);
+	const childArgs = restartArgv(options.argv ?? process.argv.slice(2), FORK_LAUNCH_OVERRIDES);
 	const apiKeyOverride = hasForkApiKeyOverride(childArgs);
 	const activeProfile = (options.getActiveProfile ?? getActiveProfile)();
 	if (activeProfile) childArgs.push("--profile", activeProfile);

@@ -228,7 +228,7 @@ describe(`sibling-spawn properties (seed ${SEED})`, () => {
 		}
 	});
 
-	it("rebuilds a spawned worktree only from the full oa-wt-* label set", () => {
+	it("rebuilds a spawned worktree only from the full oa-wt-* label set", async () => {
 		const g = gen(prng(SEED + 5));
 		const keys = ["oa-wt-path", "oa-wt-branch", "oa-wt-base", "oa-wt-source"] as const;
 		for (let run = 0; run < RUNS; run++) {
@@ -238,8 +238,8 @@ describe(`sibling-spawn properties (seed ${SEED})`, () => {
 			const kept = keys.filter(() => g.int(2) === 0);
 			if (kept.length === keys.length) kept.pop();
 			for (const key of kept) subset[key] = full[key]!;
-			expect(worktreeFromLabels(subset), `seed ${SEED} run ${run}`).toBeUndefined();
-			expect(worktreeFromLabels(full), `seed ${SEED} run ${run}`).toMatchObject({
+			expect(await worktreeFromLabels(subset), `seed ${SEED} run ${run}`).toBeUndefined();
+			expect(await worktreeFromLabels(full), `seed ${SEED} run ${run}`).toMatchObject({
 				path: full["oa-wt-path"],
 				branch: full["oa-wt-branch"],
 				baseCommit: full["oa-wt-base"],

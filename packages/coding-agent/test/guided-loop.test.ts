@@ -6,7 +6,8 @@ import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { createModeTerminal, transcriptText } from "./helpers/mode-terminal";
+import { initTheme } from "../src/ui/theme/service";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -53,10 +54,11 @@ async function createHarness(): Promise<Harness> {
 		setLoopStartHandler: handler => session.setLoopStartHandler(handler),
 	});
 	toolRegistry.set("loop", loopTool as unknown as Tool);
-	const mode = new InteractiveMode(session, "test");
+	const term = createModeTerminal();
+	const mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, term.frame);
 	vi.spyOn(mode, "addMessageToChat").mockReturnValue([]);
-	vi.spyOn(mode, "ensureLoadingAnimation").mockImplementation(() => {});
-	mode.ui.requestRender = vi.fn();
+	vi.spyOn(mode, "ensureWorkingRow").mockImplementation(() => {});
+
 	vi.spyOn(vcs, "repo").mockReturnValue(null);
 	vi.spyOn(vcs, "git").mockReturnValue(null);
 	await mode.init({ suppressWelcomeIntro: true });
@@ -67,6 +69,8 @@ async function createHarness(): Promise<Harness> {
 			mode.speckitAutoEnabled = false;
 			mode.disableLoopMode();
 			mode.stop();
+			await mode.shell.stop();
+			term.dispose();
 			await session.dispose();
 			authStorage.close();
 			await tempDir.remove();
@@ -223,7 +227,6 @@ describe("guided loop", () => {
 			stubPrompt(h);
 			await h.mode.handleGuidedLoopCommand("check CI");
 			const followUp = stubFollowUp(h);
-			const before = h.mode.chatContainer.children.length;
 			stubConfirm(h, true);
 
 			expect(await request(h, { op: "start", args: "2 every 1m check CI" })).toBe("started");
@@ -235,10 +238,7 @@ describe("guided loop", () => {
 			expect(h.mode.loopPrompt).toBe("check CI");
 			expect(followUp.mock.calls.map(call => call[0])).toEqual(["check CI"]);
 			// The copyable line stays as its own row; the enable message must not overwrite it.
-			const transcript = h.mode.chatContainer.children
-				.slice(before)
-				.flatMap(child => child.render(200))
-				.join("\n");
+			const transcript = transcriptText(h.mode.shell, 200);
 			expect(transcript).toContain("/loop 2 every 1m check CI");
 			expect(transcript).toContain("Loop mode enabled.");
 			await settle();

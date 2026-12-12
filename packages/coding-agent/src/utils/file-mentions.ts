@@ -7,27 +7,24 @@
  */
 import * as fs from "node:fs/promises";
 import path from "node:path";
-import type { EditStore } from "@oh-my-pi/pi-natives";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
-import { formatAge, formatBytes, isProbablyBinary, readImageMetadata } from "@oh-my-pi/pi-utils";
-import {
-	formatHashlineHeader,
-	formatNumberedLines,
-	splitAddressableFileLines,
-} from "@oh-my-pi/pi-tui/tools/hashline-format";
+import type { EditStore } from "@oh-my-pi/pi-natives";
+import { countNewlines, formatAge, formatBytes, isProbablyBinary, readImageMetadata } from "@oh-my-pi/pi-utils";
+import { splitMentionNamespace } from "../autocomplete/mentions/parse";
 import { normalizeToLF } from "../edit/normalize";
 import type { FileMentionMessage } from "../session/messages";
+import { formatHashlineHeader, formatNumberedLines, splitAddressableFileLines } from "../tools/hashline-format";
+import { probeLiteralPathExists, resolveReadPath } from "../tools/path-utils";
 import {
 	DEFAULT_MAX_BYTES,
 	formatHeadTruncationNotice,
 	truncateHead,
 	truncateHeadBytes,
-} from "@oh-my-pi/pi-tui/tools/streaming-output";
-import { probeLiteralPathExists, resolveReadPath } from "../tools/path-utils";
+} from "../tools/streaming-output";
 import { formatDimensionNote, resizeImage } from "./image-resize";
-import { VideoError, buildVideoContactSheetPng, formatVideoDetails, probeVideo, videoMimeForPath } from "./video";
 import { CONVERTIBLE_EXTENSIONS, convertFileWithMarkit } from "./markit";
-import { createVideoPreviewImage, isVideoPath } from "@oh-my-pi/pi-tui/prompt/video";
+import { VideoError, buildVideoContactSheetPng, formatVideoDetails, probeVideo, videoMimeForPath } from "./video";
+import { createVideoPreviewImage, isVideoPath } from "./video-preview";
 
 /** Regex to match @filepath patterns in text */
 const FILE_MENTION_REGEX = /@(?:"([^"]+)"|'([^']+)'|([^\s@]+))/g;
@@ -46,30 +43,28 @@ function isMentionBoundary(text: string, index: number): boolean {
 	return MENTION_BOUNDARY_REGEX.test(text[index - 1]);
 }
 
-function sanitizeMentionPath(rawPath: string): string | null {
-	let cleaned = rawPath.trim();
-	cleaned = cleaned.replace(LEADING_PUNCTUATION_REGEX, "");
-	cleaned = cleaned.replace(TRAILING_PUNCTUATION_REGEX, "");
-	cleaned = cleaned.trim();
-	return cleaned.length > 0 ? cleaned : null;
-}
-
 async function resolveMentionPath(
 	filePath: string,
 	cwd: string,
 ): Promise<{ resolvedPath: string; absolutePath: string; range?: { start: number; end: number } } | null> {
-	// Literal filenames win. Only a confirmed missing entry permits a range suffix.
-	let range: { start: number; end: number } | undefined;
-	const match = /^(.+):(\d+)(?:-(\d+))?$/.exec(filePath);
-	if (match && (await probeLiteralPathExists(filePath, cwd)) === "missing") {
-		const start = Number(match[2]);
-		const end = Number(match[3] ?? match[2]);
-		if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) return null;
-		filePath = match[1];
-		range = { start, end };
-	}
-	const absolutePath = resolveReadPath(filePath, cwd);
+	// Exact resolution only. The TUI @-selector inserts the real, complete path, so a
+	// mention that does not resolve to an existing file or directory is prose, not a file
+	// reference. Fuzzy/prefix guessing here previously dragged in unrelated same-named
+	// files; that disambiguation belongs to the selector's display, not post-send.
+	// Resolution itself can throw (an internal-scheme URL such as `@local://x` is not a
+	// filesystem path), so it stays inside the try: an unresolvable mention is prose too.
 	try {
+		// Literal filenames win. Only a confirmed missing entry permits a range suffix.
+		let range: { start: number; end: number } | undefined;
+		const match = /^(.+):(\d+)(?:-(\d+))?$/.exec(filePath);
+		if (match && (await probeLiteralPathExists(filePath, cwd)) === "missing") {
+			const start = Number(match[2]);
+			const end = Number(match[3] ?? match[2]);
+			if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) return null;
+			filePath = match[1];
+			range = { start, end };
+		}
+		const absolutePath = await resolveReadPath(filePath, cwd);
 		await Bun.file(absolutePath).stat();
 		return { resolvedPath: filePath, absolutePath, range };
 	} catch {
@@ -77,11 +72,19 @@ async function resolveMentionPath(
 	}
 }
 
-function buildTextOutput(
-	textContent: string,
-	startLine = 1,
-	sourceLineCount?: number,
-): { output: string; notice: string; lineCount: number } {
+interface TextOutput {
+	/** Source text shown: the head of the file, or a byte prefix of line 1 when `firstLineCut`. */
+	body: string;
+	/** Truncation notice appended after `body`; never source text, so never numbered. */
+	notice: string;
+	lineCount: number;
+	/** Line 1 alone exceeds the byte cap: `body` is a partial line with no whole row to anchor. */
+	firstLineCut: boolean;
+	/** Whole lines in `body` (1..N) when the file was head-truncated; undefined when every line is shown. */
+	shownLines?: number;
+}
+
+function buildTextOutput(textContent: string, startLine = 1, sourceLineCount?: number): TextOutput {
 	const allLines = textContent.split("\n");
 	const lineCount = allLines.length;
 	const truncation = truncateHead(textContent);
@@ -98,13 +101,15 @@ function buildTextOutput(
 				: `[Line ${startLine} is ${formatBytes(firstLineBytes)}, exceeds ${formatBytes(
 						DEFAULT_MAX_BYTES,
 					)} limit. Unable to display a valid UTF-8 snippet.]`;
-		return { output: snippet.text, notice, lineCount };
+		return { body: snippet.text, notice, lineCount, firstLineCut: true };
 	}
 
 	return {
-		output: truncation.content,
+		body: truncation.content,
 		notice: formatHeadTruncationNotice(truncation, { startLine, totalFileLines: sourceLineCount ?? lineCount }),
 		lineCount,
+		firstLineCut: false,
+		shownLines: truncation.truncated ? countNewlines(truncation.content) + 1 : undefined,
 	};
 }
 
@@ -170,23 +175,24 @@ async function buildDirectoryListing(absolutePath: string): Promise<{ output: st
 
 /** Extract all @filepath mentions from text */
 export function extractFileMentions(text: string): string[] {
-	const matches = [...text.matchAll(FILE_MENTION_REGEX)];
-	const mentions: string[] = [];
+	const mentions = new Set<string>();
 
-	for (const match of matches) {
+	for (const match of text.matchAll(FILE_MENTION_REGEX)) {
 		const index = match.index ?? 0;
 		if (!isMentionBoundary(text, index)) continue;
 
 		const rawPath = match[1] ?? match[2] ?? match[3];
 		if (!rawPath) continue;
 
-		const cleaned = match[1] !== undefined || match[2] !== undefined ? rawPath.trim() : sanitizeMentionPath(rawPath);
-		if (!cleaned) continue;
-
-		mentions.push(cleaned);
+		const quoted = match[1] !== undefined || match[2] !== undefined;
+		const body = quoted ? rawPath.trim() : rawPath.replace(LEADING_PUNCTUATION_REGEX, "");
+		// Check before stripping trailing punctuation, which would turn a bare `@s:` into `@s`.
+		if (splitMentionNamespace(body).namespace === "s") continue;
+		const cleaned = quoted ? body : body.replace(TRAILING_PUNCTUATION_REGEX, "").trim();
+		if (cleaned) mentions.add(cleaned);
 	}
 
-	return [...new Set(mentions)];
+	return [...mentions];
 }
 
 /**
@@ -312,13 +318,14 @@ export async function generateFileMentionMessages(
 			}
 			const ext = path.extname(absolutePath).toLowerCase();
 			if (CONVERTIBLE_EXTENSIONS.has(ext)) {
+				if (range) continue;
 				const result = await convertFileWithMarkit(absolutePath, options?.signal);
 				if (options?.signal?.aborted) {
 					return [];
 				}
 				if (result.ok && result.content.trim().length > 0) {
-					const { output, lineCount } = buildTextOutput(result.content);
-					files.push({ path: resolvedPath, content: output, lineCount });
+					const { body, notice, lineCount } = buildTextOutput(result.content);
+					files.push({ path: resolvedPath, content: body + notice, lineCount });
 				} else {
 					const reason = result.error || `cannot read ${ext} file`;
 					files.push({
@@ -352,15 +359,22 @@ export async function generateFileMentionMessages(
 				: sourceLines
 					? sourceLines.join("\n")
 					: normalized;
-			const { output: body, notice, lineCount } = buildTextOutput(displayText, startLine, sourceLines?.length);
-			let output = range ? body : body + notice;
-			if (snapshotStore) {
-				const tag = snapshotStore.recordSnapshot(absolutePath, normalized);
-				output = formatNumberedLines(output, startLine);
-				if (range) snapshotStore.recordSeenLinesFromBody(absolutePath, tag, output);
-				output = `${formatHashlineHeader(resolvedPath, tag)}\n${output}`;
+			const { body, notice, lineCount, firstLineCut, shownLines } = buildTextOutput(
+				displayText,
+				startLine,
+				sourceLines?.length,
+			);
+			let output = body + notice;
+			// A cut line 1 has no whole row to anchor, so it gets no tag (as `read` emits no
+			// editable row for it). A head-truncated view records only the rows it shows, so
+			// the hashline guard refuses anchors past them.
+			if (snapshotStore && !firstLineCut) {
+				const visible = shownLines ?? (range ? lineCount : undefined);
+				const seenLines =
+					visible === undefined ? undefined : Array.from({ length: visible }, (_, i) => startLine + i);
+				const tag = snapshotStore.recordSnapshot(absolutePath, normalized, seenLines);
+				output = `${formatHashlineHeader(resolvedPath, tag)}\n${formatNumberedLines(body, startLine)}${notice}`;
 			}
-			if (range) output += notice;
 			const label = range
 				? `${resolvedPath}:${startLine}${startLine === endLine ? "" : `-${endLine}`}`
 				: resolvedPath;

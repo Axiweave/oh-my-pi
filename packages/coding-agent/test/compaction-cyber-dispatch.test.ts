@@ -371,7 +371,7 @@ describe("compaction dispatch honors cyber mode protection", () => {
 
 		const settings = Settings.isolated({
 			"compaction.keepRecentTokens": 1,
-			"compaction.methodOrder": ["soft"],
+			"compaction.idleMethodOrder": ["soft"],
 			cyberModels: [`${allowedFallback.provider}/${allowedFallback.id}`],
 		});
 		settings.setModelRole("smol", `${allowedFallback.provider}/${allowedFallback.id}`);
@@ -398,7 +398,7 @@ describe("compaction dispatch honors cyber mode protection", () => {
 		// that shared transport primitive itself (network-free): everything
 		// else below (the completeImpl wrapper, the cyber guard, the outer
 		// candidate loop) still runs for real.
-		vi.spyOn(ai, "completeSimple").mockImplementation(async requestModel => ({
+		const completeSpy = vi.spyOn(ai, "completeSimple").mockImplementation(async requestModel => ({
 			role: "assistant",
 			content: [{ type: "text", text: "ok" }],
 			api: requestModel.api,
@@ -451,6 +451,7 @@ describe("compaction dispatch honors cyber mode protection", () => {
 		await session.runIdleCompaction();
 
 		expect(compactSpy).toHaveBeenCalledTimes(2);
+		expect(completeSpy).toHaveBeenCalledTimes(1);
 		const [, secondRequestedModel] = compactSpy.mock.calls[1]!;
 		expect(`${secondRequestedModel.provider}/${secondRequestedModel.id}`).toBe(
 			`${allowedFallback.provider}/${allowedFallback.id}`,

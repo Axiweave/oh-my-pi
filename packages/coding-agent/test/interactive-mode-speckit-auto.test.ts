@@ -29,8 +29,9 @@ import {
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import * as titleGenerator from "@oh-my-pi/pi-coding-agent/utils/title-generator";
-import { TERMINAL } from "@oh-my-pi/pi-tui";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import * as terminal from "@oh-my-pi/pi-tui/driver/session";
+import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
+import { initTheme } from "../src/ui/theme/service";
 import { postmortem, TempDir } from "@oh-my-pi/pi-utils";
 import { createAssistantMessage, createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
@@ -52,14 +53,14 @@ describe("InteractiveMode speckit-auto mode", () => {
 	let jobs: AsyncJobManager;
 	let mode: InteractiveMode;
 	let classify: Mock<typeof speckitAuto.classifySpeckitTurn>;
-	let notify: Mock<typeof TERMINAL.sendNotification>;
+	let notify: Mock<typeof terminal.notifyTerminal>;
 	let reply: AssistantMessage | undefined;
 	let clock: number;
 	let submitted: SubmittedUserInput[];
-	let status: Mock<InteractiveMode["statusLine"]["setSpeckitAutoStatus"]>;
+	let term: ModeTerminal;
 
 	beforeAll(async () => {
-		await initTheme();
+		initTheme();
 		tempDir = TempDir.createSync("@pi-speckit-auto-mode-");
 		authStorage = createInMemoryAuthStorage();
 		modelRegistry = new ModelRegistry(authStorage);
@@ -81,9 +82,10 @@ describe("InteractiveMode speckit-auto mode", () => {
 			modelRegistry,
 			asyncJobManager: jobs,
 		});
-		mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, new EventBus());
+		term = createModeTerminal();
+		mode = new InteractiveMode(session, "test", undefined, undefined, undefined, new EventBus(), term.frame);
 		classify = vi.spyOn(speckitAuto, "classifySpeckitTurn").mockResolvedValue(CLEAN);
-		notify = vi.spyOn(TERMINAL, "sendNotification").mockImplementation(() => {});
+		notify = vi.spyOn(terminal, "notifyTerminal").mockImplementation(() => {});
 		reply = undefined;
 		clock = 1_000;
 		submitted = [];
@@ -94,6 +96,8 @@ describe("InteractiveMode speckit-auto mode", () => {
 		mode.cancelPendingSubmission();
 		mode.onInputCallback?.({ text: "", cancelled: true, started: false });
 		mode.stop();
+		await mode.shell.stop();
+		term.dispose();
 		await session.dispose();
 		await jobs.dispose();
 		vi.restoreAllMocks();
@@ -111,11 +115,10 @@ describe("InteractiveMode speckit-auto mode", () => {
 	async function start(options: InteractiveModeInitOptions = {}): Promise<void> {
 		await mode.init({ suppressWelcomeIntro: true, ...options });
 		mode.fileSlashCommands = new Set(PHASE_COMMANDS);
-		mode.ui.requestRender = vi.fn();
+
 		vi.spyOn(mode, "addMessageToChat").mockReturnValue([]);
-		vi.spyOn(mode, "ensureLoadingAnimation").mockImplementation(() => {});
+		vi.spyOn(mode, "ensureWorkingRow").mockImplementation(() => {});
 		vi.spyOn(session, "getLastAssistantMessage").mockImplementation(() => reply);
-		status = vi.spyOn(mode.statusLine, "setSpeckitAutoStatus");
 		vi.useFakeTimers();
 	}
 
@@ -171,7 +174,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 	}
 
 	/** The state the status segment shows. */
-	const statusState = (): string | undefined => status.mock.calls.at(-1)?.[0]?.state;
+	const statusState = (): string | undefined => mode.statusLine.facts().speckitAuto?.state;
 
 	/** Writes `messages` to the session file, then reloads that session as `/resume` does. */
 	async function reload(...messages: Parameters<SessionManager["appendMessage"]>[0][]): Promise<void> {
@@ -192,6 +195,12 @@ describe("InteractiveMode speckit-auto mode", () => {
 
 	function setStreaming(value: () => boolean): void {
 		Object.defineProperty(session, "isStreaming", { configurable: true, get: value });
+	}
+
+	/** A synthetic agent_start blocks the phase check until the session closes the run. */
+	async function endAgentRun(): Promise<void> {
+		session.agent.emitExternalEvent({ type: "agent_end", messages: [] });
+		await session.waitForRunEnd();
 	}
 
 	/** omp opens a turn with its own custom message; the check reads only that turn's reply as `verdict`. */
@@ -228,13 +237,12 @@ describe("InteractiveMode speckit-auto mode", () => {
 		const signal = classify.mock.calls[0]?.[2].signal;
 		expect(signal?.aborted).toBe(false);
 		vi.spyOn(postmortem, "quit").mockResolvedValue();
-		mode.ui.terminal.drainInput = async () => {};
+		vi.useRealTimers();
 
 		const closing = mode.shutdown();
 		const abortedBeforeExitPlanning = signal?.aborted;
 		decision.resolve(CLEAN);
 		await flush();
-		await tick(2);
 		await closing;
 
 		expect(abortedBeforeExitPlanning).toBe(true);
@@ -261,7 +269,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			mode.toggleSpeckitAutoMode();
 			mode.toggleSpeckitAutoMode();
 			expect(saved()).toMatchObject({ enabled: true, scope: "tasks" });
-			expect(status.mock.calls.at(-1)?.[0]).toMatchObject({ stopAfter: "analyze" });
+			expect(mode.statusLine.facts().speckitAuto).toMatchObject({ stopAfter: "analyze" });
 			await turnStarts("/speckit.tasks");
 			turnSettles();
 
@@ -284,7 +292,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			await start();
 			mode.setSpeckitAutoMode("tasks");
 			await turnStarts("/speckit.implement");
-			expect(status.mock.calls.at(-1)?.[0]).toMatchObject({ stopAfter: undefined });
+			expect(mode.statusLine.facts().speckitAuto).toMatchObject({ stopAfter: undefined });
 			expect(mode.getSpeckitAutoDescription()).toBe("Speckit auto: on (implement)");
 			turnSettles();
 
@@ -375,23 +383,23 @@ describe("InteractiveMode speckit-auto mode", () => {
 			[
 				"draft text",
 				() => {
-					mode.editor.setText("draft");
-					return () => mode.editor.setText("");
+					mode.composer.setDraft("draft");
+					return () => mode.composer.setDraft("");
 				},
 			],
 			[
 				"pending image",
 				() => {
-					mode.editor.pendingImages = [IMAGE];
+					mode.composer.attachImage(IMAGE);
 					return () => {
-						mode.editor.pendingImages = [];
+						mode.composer.clearDraft({ recall: false });
 					};
 				},
 			],
 			[
 				"open overlay",
 				() => {
-					const spy = vi.spyOn(mode.ui, "hasOverlay").mockReturnValue(true);
+					const spy = vi.spyOn(mode.shell.overlays, "open").mockReturnValue(true);
 					return () => spy.mockReturnValue(false);
 				},
 			],
@@ -573,6 +581,9 @@ describe("InteractiveMode speckit-auto mode", () => {
 			const phaseReply = reply;
 			if (!phaseReply) throw new Error("Expected the phase reply");
 			await ompTurnRuns("advisor", HELD);
+			await tick();
+			expect(classify).not.toHaveBeenCalled();
+			await endAgentRun();
 			await tick(2);
 
 			expect(classify).toHaveBeenCalledTimes(1);
@@ -586,6 +597,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			turnSettles();
 			await tick();
 			await ompTurnRuns("advisor", HELD);
+			await endAgentRun();
 			await tick(2);
 
 			expect(classify).toHaveBeenCalledTimes(1);
@@ -597,6 +609,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			await startRun("/speckit.plan");
 			turnSettles();
 			const wakeReply = await ompTurnRuns(ASYNC_RESULT_MESSAGE_TYPE, HELD);
+			await endAgentRun();
 			await tick(2);
 
 			expect(classify.mock.calls.at(-1)?.[1]).toBe(wakeReply);
@@ -634,6 +647,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 
 			await ompTurnRuns(ASYNC_RESULT_MESSAGE_TYPE, CLEAN);
 			jobs.cancel(job);
+			await endAgentRun();
 			await tick(2);
 
 			expect(texts()).toEqual(["/speckit.converge"]);
@@ -748,8 +762,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			expect(saved()?.run?.hold).toBeUndefined();
 			expect(statusState()).toBe("running");
 
-			session.agent.emitExternalEvent({ type: "agent_end", messages: [] });
-			await flush();
+			await endAgentRun();
 			await tick(2);
 			expect(classify.mock.calls.at(-1)?.[1]).toBe(wakeReply);
 			expect(texts()).toEqual(["/speckit.converge"]);
@@ -804,6 +817,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			classify.mockImplementation(async (_phase, message) => (message === resumed ? CLEAN : HELD));
 			reply = resumed;
 			compacted();
+			await endAgentRun();
 			await tick(2);
 
 			expect(classify.mock.calls.at(-1)?.[1]).toBe(resumed);
@@ -898,6 +912,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 				timestamp: ++clock,
 			};
 			reply = spawnReply;
+			if (idle) await endAgentRun();
 			return spawnReply;
 		}
 
@@ -1217,7 +1232,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			await startRun("/speckit.plan");
 			waitForInput();
 
-			await mode.editor.onSubmit?.("/speckit-auto next");
+			await mode.composer.onSubmit?.("/speckit-auto next", ["/speckit-auto next"]);
 			await flush();
 
 			expect(texts()).toEqual(["/speckit.tasks"]);
@@ -1235,19 +1250,19 @@ describe("InteractiveMode speckit-auto mode", () => {
 			});
 			waitForInput();
 
-			const next = mode.editor.onSubmit?.("/speckit-auto next");
+			const next = mode.composer.onSubmit?.("/speckit-auto next", ["/speckit-auto next"]);
 			await flush();
 			const draft = "Keep this draft. Review the CSV details first.";
-			mode.editor.setText(draft);
+			mode.composer.setDraft(draft);
 			aborted.resolve();
 			await next;
 			await tick(3);
 
-			expect(mode.editor.getText()).toBe(draft);
+			expect(mode.composer.text()).toBe(draft);
 			expect(submitted).toHaveLength(0);
 			expect(statusState()).toBe("next");
 
-			mode.editor.setText("");
+			mode.composer.setDraft("");
 			await tick();
 			expect(texts()).toEqual(["/speckit.tasks"]);
 		});
@@ -1401,6 +1416,7 @@ describe("InteractiveMode speckit-auto mode", () => {
 			const planReply = reply;
 			if (!planReply) throw new Error("Expected the phase reply");
 			const advisorReply = await ompTurnRuns("advisor", { next: "error" });
+			await endAgentRun();
 			const advisor: CustomMessage = {
 				role: "custom",
 				customType: "advisor",

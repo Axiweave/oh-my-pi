@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 function start(settings = Settings.isolated({ "terminal.reportCwd": true })): () => void {
-	const dispose = startTerminalDirectoryReporting(settings, { write: value => output.push(value) });
+	const dispose = startTerminalDirectoryReporting(settings, { writeRaw: value => output.push(value) });
 	disposers.push(dispose);
 	return dispose;
 }
@@ -149,7 +149,7 @@ describe("terminal directory reporting", () => {
 		spyOn(logger, "warn").mockImplementation(() => {});
 		disposers.push(
 			startTerminalDirectoryReporting(Settings.isolated({ "terminal.reportCwd": true }), {
-				write: () => {
+				writeRaw: () => {
 					throw new Error("terminal closed");
 				},
 			}),

@@ -1,296 +1,219 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
-import { HistorySearchComponent } from "@oh-my-pi/pi-tui/overlays/history-search";
-import { initTheme, theme } from "@oh-my-pi/pi-tui/theme";
-import type { HistoryEntry, HistoryFilter, HistoryStorage } from "@oh-my-pi/pi-coding-agent/session/history-storage";
+import { afterAll, describe, expect, it } from "bun:test";
+import type { TestTerminal } from "@oh-my-pi/pi-tui/testing/terminal";
+import { bubbleEvent } from "@oh-my-pi/pi-tui/dispatch";
+import type { TspPickerProps } from "@oh-my-pi/pi-wire";
+import {
+	HistorySearch,
+	type HistorySearchEntry,
+	type HistorySource,
+} from "../../../src/ui/overlays/pickers/history-search";
+import { mountOverlay } from "../../helpers/overlay-terminal";
+import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 
-beforeAll(async () => {
-	await initTheme();
-});
+const restoreTheme = currentTheme();
+afterAll(() => setCurrentTheme(restoreTheme));
 
 const NOW_SECONDS = Math.floor(Date.now() / 1000);
-const TEST_CWD = "/projects/current";
 
-function makeEntry(id: number, prompt: string, ageSeconds = 0, cwd = TEST_CWD): HistoryEntry {
-	return { id, prompt, created_at: NOW_SECONDS - ageSeconds, cwd, useCount: 1 };
+function makeEntry(id: number, prompt: string, ageSeconds = 0): HistorySearchEntry {
+	return { id, prompt, created_at: NOW_SECONDS - ageSeconds };
 }
 
-/** Minimal in-memory stand-in matching the two methods the component touches. */
-function fakeStorage(entries: HistoryEntry[]): HistoryStorage {
+/** In-memory history that records every search it runs. */
+function fakeSource(entries: HistorySearchEntry[]): HistorySource & { searches: string[] } {
 	const tokenize = (q: string) =>
 		q
 			.toLowerCase()
 			.split(/[^\p{L}\p{N}]+/u)
 			.filter(Boolean);
+	const searches: string[] = [];
 	return {
-		getRecent: (limit: number, filter: HistoryFilter = {}) =>
-			entries.filter(entry => filter.cwd === undefined || entry.cwd === filter.cwd).slice(0, limit),
-		search: (query: string, limit: number, filter: HistoryFilter = {}) => {
+		searches,
+		getRecent: (limit, filter) => entries.filter(e => !filter?.cwd || e.cwd === filter.cwd).slice(0, limit),
+		delete: id => {
+			const index = entries.findIndex(entry => entry.id === id);
+			if (index >= 0) entries.splice(index, 1);
+		},
+		search: (query, limit, filter) => {
+			searches.push(query);
 			const tokens = tokenize(query);
 			return entries
-				.filter(
-					entry =>
-						(filter.cwd === undefined || entry.cwd === filter.cwd) &&
-						tokens.every(token => entry.prompt.toLowerCase().includes(token)),
-				)
+				.filter(e => !filter?.cwd || e.cwd === filter.cwd)
+				.filter(e => tokens.every(t => e.prompt.toLowerCase().includes(t)))
 				.slice(0, limit);
 		},
-	} as unknown as HistoryStorage;
+	};
 }
 
-function render(component: HistorySearchComponent, width = 80): { raw: string; plain: string } {
-	const lines = component.render(width);
-	const raw = lines.join("\n");
-	return { raw, plain: Bun.stripANSI(raw) };
+/** A debounce the test fires by hand. */
+function manualSchedule(): { schedule: (run: () => void) => () => void; fire(): void; pending(): boolean } {
+	let queued: (() => void) | undefined;
+	return {
+		schedule: run => {
+			queued = run;
+			return () => {
+				if (queued === run) queued = undefined;
+			};
+		},
+		fire() {
+			const run = queued;
+			queued = undefined;
+			run?.();
+		},
+		pending: () => queued !== undefined,
+	};
 }
 
-function type(component: HistorySearchComponent, text: string): void {
-	for (const char of text) component.handleInput(char);
+function mount(
+	source: HistorySource,
+	options: { cwd?: string; onSelect?: (prompt: string) => void; schedule?: (run: () => void) => () => void } = {},
+): TestTerminal {
+	return mountOverlay(
+		() =>
+			HistorySearch({
+				source,
+				cwd: options.cwd,
+				onSelect: options.onSelect ?? (() => {}),
+				onCancel: () => {},
+				...(options.schedule ? { schedule: options.schedule } : {}),
+			}),
+		{ columns: 80, rows: 30 },
+	);
 }
 
-describe("HistorySearchComponent", () => {
-	it("paints the selected row with the selectedBg highlight bar and a relative timestamp", () => {
-		const component = new HistorySearchComponent(
-			fakeStorage([makeEntry(1, "deploy the release"), makeEntry(2, "older prompt", 7200)]),
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
+const screen = (term: TestTerminal): string => {
+	term.render();
+	return term.screen().join("\n");
+};
 
-		const { raw, plain } = render(component);
-
-		expect(plain).toContain("deploy the release");
-		// First (default-selected) row carries the selection background.
-		const selectedRow = raw.split("\n").find(line => line.includes("deploy the release"));
-		expect(selectedRow).toContain(theme.getBgAnsi("selectedBg"));
-		// Fresh entry renders the compact "now" age marker.
-		expect(plain).toContain("now");
+describe("history search", () => {
+	it("presents the first line and project, but inserts the full prompt on native activation", () => {
+		const prompt = "deploy the release\nwith notes";
+		const source = fakeSource([{ ...makeEntry(1, prompt), cwd: "/work/app" }, makeEntry(2, "routine status")]);
+		const inserted: string[] = [];
+		const term = mount(source, { cwd: "/work/app", onSelect: text => inserted.push(text) });
+		try {
+			term.type("deploy");
+			const root = term.surface.layer()[0]!;
+			const picker = root.children()[0]!;
+			const props = picker.props() as TspPickerProps;
+			expect(picker.key()).toBe("picker");
+			expect(props.size).toBe("md");
+			expect(props.items).toHaveLength(1);
+			expect(props.items?.[0]).toMatchObject({ label: "deploy the release", hits: [[0, 6]], detail: "/work/app" });
+			bubbleEvent([root, picker], { type: "activate", key: "picker", item: props.items![0]!.id });
+			expect(inserted).toEqual([prompt]);
+		} finally {
+			term.dispose();
+		}
 	});
 
-	it("highlights the matched query tokens within results", () => {
-		const component = new HistorySearchComponent(
-			fakeStorage([makeEntry(1, "deploy the needle rollback"), makeEntry(2, "routine status update")]),
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
-
-		type(component, "needle");
-
-		const { raw, plain } = render(component);
-		expect(plain).toContain("deploy the needle rollback");
-		expect(plain).not.toContain("routine status update");
-		// The matched substring is wrapped in the accent color.
-		expect(raw).toContain(theme.fg("accent", "needle"));
+	it("starts in the current folder and changes scope with the pending query intact", () => {
+		const source = fakeSource([
+			{ ...makeEntry(1, "alpha elsewhere"), cwd: "/other" },
+			{ ...makeEntry(2, "alpha here"), cwd: "/here" },
+			{ ...makeEntry(3, "unrelated"), cwd: "/here" },
+		]);
+		const clock = manualSchedule();
+		const selected: string[] = [];
+		const term = mount(source, { cwd: "/here", schedule: clock.schedule, onSelect: text => selected.push(text) });
+		try {
+			expect(screen(term)).toContain("History (current folder)");
+			expect(screen(term)).not.toContain("elsewhere");
+			term.type("alpha");
+			term.press("tab");
+			expect(clock.pending()).toBe(false);
+			expect(screen(term)).toContain("History (all projects)");
+			expect(screen(term)).toContain("alpha elsewhere");
+			expect(screen(term)).not.toContain("unrelated");
+			term.press("tab");
+			expect(screen(term)).not.toContain("elsewhere");
+			expect(source.searches).toEqual(["alpha", "alpha"]);
+			term.press("enter");
+			expect(selected).toEqual(["alpha here"]);
+		} finally {
+			term.dispose();
+		}
 	});
 
-	it("distinguishes an empty query from an unmatched query", () => {
-		const empty = new HistorySearchComponent(
-			fakeStorage([]),
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
-		expect(render(empty).plain).toContain("No history yet");
-
-		const unmatched = new HistorySearchComponent(
-			fakeStorage([makeEntry(1, "deploy the release")]),
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
-		type(unmatched, "zzzz");
-		expect(render(unmatched).plain).toContain("No matching history");
+	it("deletes the selected result only when Delete is at the end of the query", () => {
+		const source = fakeSource([makeEntry(1, "alpha one"), makeEntry(2, "alpha two")]);
+		const term = mount(source);
+		try {
+			term.type("alpha");
+			term.press("left");
+			term.press("delete");
+			expect(source.getRecent(10).map(entry => entry.prompt)).toEqual(["alpha one", "alpha two"]);
+			term.type("a");
+			term.press("down");
+			term.press("delete");
+			expect(source.getRecent(10).map(entry => entry.prompt)).toEqual(["alpha one"]);
+			expect(screen(term)).not.toContain("alpha two");
+		} finally {
+			term.dispose();
+		}
 	});
 
-	it("toggles scopes with Tab without changing the query", () => {
-		const component = new HistorySearchComponent(
-			fakeStorage([
-				makeEntry(1, "deploy current service"),
-				makeEntry(2, "deploy other service", 0, "/projects/other"),
-				makeEntry(3, "unrelated global prompt", 0, "/projects/other"),
-			]),
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
-		type(component, "deploy");
+	it("distinguishes an empty history from an unmatched query", () => {
+		const empty = mount(fakeSource([]));
+		expect(screen(empty)).toContain("No history yet");
+		empty.dispose();
 
-		const local = render(component).plain;
-		expect(local).toContain("deploy current service");
-		expect(local).not.toContain("deploy other service");
-
-		component.handleInput("\t");
-		const global = render(component).plain;
-		expect(global).toContain("deploy current service");
-		expect(global).toContain("deploy other service");
-		expect(global).not.toContain("unrelated global prompt");
-
-		component.handleInput("\t");
-		const localAgain = render(component).plain;
-		expect(localAgain).toContain("deploy current service");
-		expect(localAgain).not.toContain("deploy other service");
+		const unmatched = mount(fakeSource([makeEntry(1, "deploy the release")]));
+		unmatched.type("zzzz");
+		expect(screen(unmatched)).toContain("No matching history");
+		unmatched.dispose();
 	});
 });
 
-describe("HistorySearchComponent debounced search", () => {
-	afterEach(() => {
-		vi.useRealTimers();
-	});
-
-	function countingStorage(entries: HistoryEntry[]): { storage: HistoryStorage; searches: string[] } {
-		const base = fakeStorage(entries);
-		const searches: string[] = [];
-		const storage = {
-			getRecent: (limit: number, filter: HistoryFilter = {}) => base.getRecent(limit, filter),
-			search: (query: string, limit: number, filter: HistoryFilter = {}) => {
-				searches.push(query);
-				return base.search(query, limit, filter);
-			},
-		} as unknown as HistoryStorage;
-		return { storage, searches };
+describe("history search debounce", () => {
+	/** A history picker over `prompts` whose debounce the test fires by hand. */
+	function debounced(prompts: string[], onSelect?: (prompt: string) => void) {
+		const source = fakeSource(prompts.map((prompt, i) => makeEntry(i + 1, prompt)));
+		const debounce = manualSchedule();
+		const term = mount(source, { schedule: debounce.schedule, onSelect });
+		return { source, debounce, term, [Symbol.dispose]: () => term.dispose() };
 	}
 
-	it("searches once after the quiet period and requests a repaint", () => {
-		vi.useFakeTimers();
-		const { storage, searches } = countingStorage([
-			makeEntry(1, "deploy the needle rollback"),
-			makeEntry(2, "routine status update"),
-		]);
-		const component = new HistorySearchComponent(
-			storage,
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
-		let renders = 0;
-		component.setOnRequestRender(() => renders++);
-
-		type(component, "needle");
-		expect(searches).toEqual([]);
-		expect(render(component).plain).toContain("routine status update");
-
-		vi.advanceTimersByTime(150);
-		expect(searches).toEqual(["needle"]);
-		expect(renders).toBe(1);
-		expect(render(component).plain).not.toContain("routine status update");
-	});
-
-	it("cancels a pending search when Tab changes scope without changing the query", () => {
-		vi.useFakeTimers();
-		const { storage, searches } = countingStorage([
-			makeEntry(1, "needle current service"),
-			makeEntry(2, "needle other service", 0, "/projects/other"),
-			makeEntry(3, "unrelated global prompt", 0, "/projects/other"),
-		]);
-		const component = new HistorySearchComponent(
-			storage,
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
-		let renders = 0;
-		component.setOnRequestRender(() => renders++);
-		type(component, "needle");
-		expect(searches).toEqual([]);
-		expect(render(component).plain).not.toContain("needle other service");
-
-		component.handleInput("\t");
-		const global = render(component).plain;
-		expect(global).toContain("needle current service");
-		expect(global).toContain("needle other service");
-		expect(global).not.toContain("unrelated global prompt");
-		expect(searches).toEqual(["needle"]);
-
-		vi.advanceTimersByTime(150);
-		expect(searches).toEqual(["needle"]);
-		expect(renders).toBe(0);
-
-		component.handleInput("\t");
-		const local = render(component).plain;
-		expect(local).toContain("needle current service");
-		expect(local).not.toContain("needle other service");
-		expect(searches).toEqual(["needle", "needle"]);
-		component.dispose();
+	it("searches once after the quiet period", () => {
+		using h = debounced(["deploy the needle rollback", "routine status update"]);
+		const recent = h.source.searches.length;
+		h.term.type("needle");
+		expect(h.source.searches.slice(recent)).toEqual([]);
+		expect(screen(h.term)).toContain("routine status update");
+		h.debounce.fire();
+		expect(h.source.searches.slice(recent)).toEqual(["needle"]);
+		expect(screen(h.term)).not.toContain("routine status update");
 	});
 
 	it("skips the search when only the cursor moves", () => {
-		vi.useFakeTimers();
-		const { storage, searches } = countingStorage([makeEntry(1, "deploy the needle rollback")]);
-		const component = new HistorySearchComponent(
-			storage,
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
-		component.setOnRequestRender(() => {});
-		type(component, "needle");
-		vi.advanceTimersByTime(150);
-		component.handleInput("\x1b[D");
-		component.handleInput("\x1b[C");
-		component.handleInput(" ");
-		vi.advanceTimersByTime(150);
-		expect(searches).toEqual(["needle"]);
+		using h = debounced(["deploy the needle rollback"]);
+		h.term.type("needle");
+		h.debounce.fire();
+		const searched = h.source.searches.length;
+		h.term.press("left");
+		h.term.press("right");
+		h.term.type(" ");
+		h.debounce.fire();
+		expect(h.source.searches.length).toBe(searched);
 	});
 
 	it("uses fresh results when Enter arrives before the debounce fires", () => {
-		vi.useFakeTimers();
-		const { storage } = countingStorage([
-			makeEntry(1, "routine status update"),
-			makeEntry(2, "needle in a haystack"),
-		]);
 		const selected: string[] = [];
-		const component = new HistorySearchComponent(
-			storage,
-			TEST_CWD,
-			prompt => selected.push(prompt),
-			() => {},
-		);
-		let renders = 0;
-		component.setOnRequestRender(() => renders++);
-		type(component, "needle");
-		component.handleInput("\n");
+		using h = debounced(["routine status update", "needle in a haystack"], prompt => selected.push(prompt));
+		h.term.type("needle");
+		h.term.press("enter");
 		expect(selected).toEqual(["needle in a haystack"]);
-		vi.advanceTimersByTime(150);
-		expect(renders).toBe(0);
-	});
-
-	it("ignores a list pick of a row from the previous query while the search is pending", () => {
-		vi.useFakeTimers();
-		const stale = makeEntry(1, "routine status update");
-		const { storage } = countingStorage([stale, makeEntry(2, "needle in a haystack")]);
-		const selected: string[] = [];
-		const component = new HistorySearchComponent(
-			storage,
-			TEST_CWD,
-			prompt => selected.push(prompt),
-			() => {},
-		);
-		component.setOnRequestRender(() => {});
-		type(component, "needle");
-		// The row is still on screen: the debounce has not refreshed results yet.
-		const staleKey = `${stale.created_at}-${Bun.hash(stale.prompt).toString(36)}`;
-		component.handleNativeEvent({ type: "activate", key: "list", item: staleKey });
-		expect(selected).toEqual([]);
-		expect(render(component).plain).not.toContain("routine status update");
+		// The pending search was dropped with the pick.
+		expect(h.debounce.pending()).toBe(false);
 	});
 
 	it("shows recent history immediately when the query is cleared", () => {
-		vi.useFakeTimers();
-		const { storage } = countingStorage([
-			makeEntry(1, "routine status update"),
-			makeEntry(2, "needle in a haystack"),
-		]);
-		const component = new HistorySearchComponent(
-			storage,
-			TEST_CWD,
-			() => {},
-			() => {},
-		);
-		component.setOnRequestRender(() => {});
-		type(component, "h");
-		vi.advanceTimersByTime(150);
-		expect(render(component).plain).not.toContain("routine status update");
-		component.handleInput("\x7f");
-		expect(render(component).plain).toContain("routine status update");
+		using h = debounced(["routine status update", "needle in a haystack"]);
+		h.term.type("h");
+		h.debounce.fire();
+		expect(screen(h.term)).not.toContain("routine status update");
+		h.term.press("backspace");
+		expect(screen(h.term)).toContain("routine status update");
 	});
 });

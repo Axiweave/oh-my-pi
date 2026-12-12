@@ -1,6 +1,6 @@
 import { type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
+import { ToolError } from "./tool-errors";
 import { prompt } from "@oh-my-pi/pi-utils";
 import { type InboxHost, type ReplyOutcome, type SendOutcome, utf8Bytes } from "../inbox/host";
 import { MAX_TEXT_BYTES, type ReachableSession } from "../inbox/registry";

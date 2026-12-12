@@ -1,4 +1,5 @@
 import { OmpErrors, type } from "@oh-my-pi/omptype";
+import { prePlanJournalData, type PrePlanSelection, readPrePlanJournalData } from "./journal";
 
 export type PlanWorkflow = "parallel" | "iterative" | "debate";
 
@@ -47,6 +48,7 @@ export interface PlanModeState {
 	planFilePath: string;
 	workflow: PlanWorkflow;
 	debate?: PlanDebateState;
+	prePlan?: PrePlanSelection;
 	reentry?: boolean;
 }
 
@@ -130,6 +132,7 @@ export function serializePlanModeState(state: PlanModeState): Record<string, unk
 		enabled: state.enabled,
 		planFilePath: state.planFilePath,
 		workflow: state.workflow,
+		...prePlanJournalData(state.prePlan),
 		...(state.debate ? { debate: state.debate } : {}),
 		...(state.reentry === undefined ? {} : { reentry: state.reentry }),
 	};
@@ -144,10 +147,12 @@ export function parsePlanModeState(
 	const workflow = parsed.workflow ?? "parallel";
 	const debate = parsed.debate === undefined ? undefined : parseDebateState(parsed.debate);
 	if (workflow === "debate" && parsed.debate !== undefined && debate === undefined) return undefined;
+	const prePlan = readPrePlanJournalData(data);
 	return {
 		enabled: parsed.enabled ?? defaultEnabled,
 		planFilePath: parsed.planFilePath,
 		workflow,
+		...(prePlan ? { prePlan } : {}),
 		...(workflow === "debate" && debate ? { debate } : {}),
 		...(parsed.reentry === undefined ? {} : { reentry: parsed.reentry }),
 	};
@@ -172,6 +177,7 @@ export interface ImplReviewState {
 	findings?: PlanDebateFinding[];
 	error?: string;
 	restoreTools?: string[];
+	prePlan?: PrePlanSelection;
 }
 
 const serializedImplReviewStateSchema = type({
@@ -194,6 +200,7 @@ export function serializeImplReviewState(state: ImplReviewState): Record<string,
 		planTitle: state.planTitle,
 		phase: state.phase,
 		round: state.round,
+		...prePlanJournalData(state.prePlan),
 		...(state.activeReviewId === undefined ? {} : { activeReviewId: state.activeReviewId }),
 		...(state.summary === undefined ? {} : { summary: state.summary }),
 		...(state.findings === undefined ? {} : { findings: state.findings }),
@@ -205,11 +212,13 @@ export function serializeImplReviewState(state: ImplReviewState): Record<string,
 export function parseImplReviewState(data: Record<string, unknown> | undefined): ImplReviewState | undefined {
 	const parsed = serializedImplReviewStateSchema(data);
 	if (parsed instanceof OmpErrors) return undefined;
+	const prePlan = readPrePlanJournalData(data);
 	const common = {
 		planFilePath: parsed.planFilePath,
 		planHash: parsed.planHash,
 		planTitle: parsed.planTitle,
 		round: parsed.round,
+		...(prePlan ? { prePlan } : {}),
 		...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
 		...(parsed.findings === undefined ? {} : { findings: parsed.findings }),
 		...(parsed.restoreTools === undefined ? {} : { restoreTools: parsed.restoreTools }),

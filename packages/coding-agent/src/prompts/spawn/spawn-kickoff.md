@@ -11,24 +11,24 @@ Each task has its own fields:
 - `text` for `fresh`: a self-contained opening prompt with only this task. The new session sees nothing else.
 - `text` for `handoff_summary`: this task's focus. Each task gets its own summary.
 - `cwd`, `new_worktree`, `model`: set only what the request asks for this task. A new worktree with no named tool → `new_worktree`.
-{{#if worktree}}
+{% if worktree %}
 - Pull-request workflow: a task that changes code (feature, fix, refactor) ALWAYS gets its own new worktree, even when the request does not ask. Set `new_worktree` and `branch`, unless the request names a directory or a worktree tool. A task that only reads or investigates gets none.
-{{/if}}
-{{#if speckit}}
+{% endif %}
+{% if speckit %}
 - `speckit`: `true` when the request asks for spec-kit (`speckit`), or for a non-trivial feature. The new session then runs the spec-kit workflow and starts with `/speckit.specify`. `text` is the feature description (for `handoff_summary`, the summary focus). Without such a request, NEVER for a small fix, an investigation, or `fork`. NEVER when the request asks for no spec.
-{{/if}}
+{% endif %}
 - `branch`: ALWAYS set it with `new_worktree`. Use the rule under "Branch name".
 - A setup the request gives all tasks applies to each task separately: "each in its own worktree" = one worktree per task.
-{{#if askEnabled}}
+{% if askEnabled %}
 - Mode or split unclear from the request → ask exactly one question with `ask`, then continue.
-{{else}}
+{% else %}
 - Mode or split unclear from the request → pick the most likely one. Ask no question.
-{{/if}}
-{{#if confirm}}
+{% endif %}
+{% if confirm %}
 
 Two or more tasks → call `spawn_session` with `mode: "plan"` FIRST, before any worktree tool runs. `tasks`: one line per task: label, mode, directory setup, branch, model.
 - `Overview declined: spawn nothing.` → run nothing more. Report one short line and end your turn.
-{{/if}}
+{% endif %}
 
 Branch name, for every new worktree (`new_worktree` or a named worktree tool):
 - The name in the request; else a short lowercase kebab-case name for the topic of the work (for example `feat/<topic>`, `fix/<topic>`). The request names an issue ID (GitHub `#123`, Linear `ENG-123`) → put that ID, lowercased, before the topic: `feat/<id>-<topic>`. Else NEVER put an ID in the name. NEVER a date, a timestamp, or a generic name like `worktree`. Each task gets a different branch. NEVER ask for it.

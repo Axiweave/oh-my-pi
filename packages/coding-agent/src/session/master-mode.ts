@@ -1,6 +1,8 @@
+import { analyzeBashApproval, repairHeredocContinuations } from "@oh-my-pi/pi-natives";
 import { InternalUrlRouter } from "../internal-urls";
+import { bashApprovalDialect } from "../tools/bash-approval-policy";
 import { recoverConflictUriPrefix } from "../tools/conflict-detect";
-import { unwrapHashlineHeaderPath } from "../tools/plan-mode-guard";
+import { unwrapHashlineHeaderPath } from "../tools/hashline-header-path";
 
 /**
  * Master mode session-level state, mirroring {@link ../vibe/state.ts}. The main agent
@@ -20,10 +22,10 @@ const PREFIX = "Master mode is on.";
 const SUFFIX = "Do not retry or route around this block.";
 
 export const MASTER_FILE_CHANGE_REFUSAL = `${PREFIX} You do not change files yourself. Give the change to a subagent with \`task\`. ${SUFFIX}`;
-export const MASTER_FOREGROUND_BASH_REFUSAL = `${PREFIX} Run shell commands as a background job: call \`bash\` with \`async: true\`. Give every file change to a subagent with \`task\`. ${SUFFIX}`;
-export const MASTER_SERVICE_BASH_REFUSAL = `${PREFIX} A named service call can block. Call \`bash\` with \`async: true\` and no \`name\`. ${SUFFIX}`;
+export const MASTER_FOREGROUND_BASH_REFUSAL = `${PREFIX} Run each command as a background job with \`bash\`: \`cmd &\`. Give every file change to a subagent with \`task\`. ${SUFFIX}`;
+export const MASTER_SERVICE_BASH_REFUSAL = `${PREFIX} A named service or PTY can block. Use \`bash\` with \`cmd &\`, no \`name\`, and no PTY. ${SUFFIX}`;
 export const MASTER_WAIT_REFUSAL = `${PREFIX} Do not wait. Results of subagents and background jobs arrive by themselves. End your turn after you start the work. ${SUFFIX}`;
-export const MASTER_TASK_REFUSAL = `${PREFIX} This \`task\` call would run in the foreground and block you. Use agent types that are not blocking, and keep \`async.enabled\` on. ${SUFFIX}`;
+export const MASTER_TASK_REFUSAL = `${PREFIX} This \`task\` call would block you. Use only background agents. If background jobs are unavailable, tell the user. ${SUFFIX}`;
 
 /** Tools the main agent may call as is. `task` may still be refused inside `TaskTool`. */
 const ALLOWED_TOOLS: Record<string, true> = {
@@ -66,14 +68,17 @@ function isSafeWrite(args: unknown): boolean {
  * Guard for the main agent while master mode is on. Returns a refusal text, or `undefined`
  * when the call is allowed. The caller applies it only while the state is on.
  */
-export function masterRefusal(toolName: string, args: unknown): string | undefined {
+export function masterRefusal(toolName: string, args: unknown, shell = "bash"): string | undefined {
 	if (Object.hasOwn(ALLOWED_TOOLS, toolName)) return undefined;
-	const record = (args ?? {}) as { async?: unknown; name?: unknown };
 	switch (toolName) {
-		case "bash":
-			if (record.async !== true) return MASTER_FOREGROUND_BASH_REFUSAL;
-			if (typeof record.name === "string" && record.name.trim() !== "") return MASTER_SERVICE_BASH_REFUSAL;
-			return undefined;
+		case "bash": {
+			const { command, name, pty } = (args ?? {}) as { command?: unknown; name?: unknown; pty?: unknown };
+			if (pty === true || (typeof name === "string" && name.trim() !== "")) return MASTER_SERVICE_BASH_REFUSAL;
+			const dialect = bashApprovalDialect(shell);
+			if (!dialect || typeof command !== "string") return MASTER_FOREGROUND_BASH_REFUSAL;
+			const analysis = analyzeBashApproval(repairHeredocContinuations(command) ?? command, dialect);
+			return analysis.backgroundOnly ? undefined : MASTER_FOREGROUND_BASH_REFUSAL;
+		}
 		case "write":
 			return isSafeWrite(args) ? undefined : MASTER_FILE_CHANGE_REFUSAL;
 		case "edit":
@@ -82,6 +87,6 @@ export function masterRefusal(toolName: string, args: unknown): string | undefin
 		case "wait":
 			return MASTER_WAIT_REFUSAL;
 		default:
-			return `${PREFIX} The tool \`${toolName}\` is not available to the main agent. Give the work to a subagent with \`task\`, or run a check as a background \`bash\` call with \`async: true\`. ${SUFFIX}`;
+			return `${PREFIX} The tool \`${toolName}\` is not available to the main agent. Give the work to a subagent with \`task\`, or run a check with \`bash\` as \`cmd &\`. ${SUFFIX}`;
 	}
 }

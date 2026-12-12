@@ -19,7 +19,10 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { COLLAB_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/collab/protocol";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import type {
+	ExtensionFormDialogResult,
+	ExtensionUIContext,
+} from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { InboxHost, type ReplyOutcome, type SendOutcome, THREAD_ID_RE } from "@oh-my-pi/pi-coding-agent/inbox/host";
 import {
 	callInbox,
@@ -28,7 +31,7 @@ import {
 	MAX_TEXT_BYTES,
 } from "@oh-my-pi/pi-coding-agent/inbox/registry";
 import { RpcPromptResults } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-prompt-results";
-import { AgentSession, type AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { CostGate } from "@oh-my-pi/pi-coding-agent/session/cost-gate";
 import { buildInboxReplyBatchMessage, type InboxReply } from "@oh-my-pi/pi-coding-agent/session/inbox-reply";
@@ -38,8 +41,6 @@ import { cfgSessionMaxCost } from "@oh-my-pi/pi-coding-agent/session/settings";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { AskTool } from "@oh-my-pi/pi-coding-agent/tools/ask";
 import { SessionInboxTool } from "@oh-my-pi/pi-coding-agent/tools/session-inbox";
-import type { ExtensionAskDialogResult } from "@oh-my-pi/pi-tui/overlays/ask-dialog";
-import { getThemeByName, setThemeInstance } from "@oh-my-pi/pi-tui/theme";
 
 /** mulberry32: small, fixed-seed PRNG so a failing case reproduces. */
 function rng(seed: number): () => number {
@@ -480,20 +481,19 @@ describe("session inbox", () => {
 	it("a steered message leaves an open ask dialog open; ask returns the user's answer", async () => {
 		const a = await peer({ ZMX_SESSION: "a" });
 		let dialogSignal: AbortSignal | undefined;
-		let answer!: (result: ExtensionAskDialogResult) => void;
+		const { promise, resolve: answer } = Promise.withResolvers<ExtensionFormDialogResult>();
 		let dialogOpened = false;
 		const ui = {
-			askDialog: (_questions: unknown, dialogOptions?: { signal?: AbortSignal }) => {
+			formDialog: (_html: string, dialogOptions?: { signal?: AbortSignal }) => {
 				dialogOpened = true;
 				dialogSignal = dialogOptions?.signal;
-				return new Promise<ExtensionAskDialogResult>(resolve => {
-					answer = resolve;
-				});
+				return promise;
 			},
 		} as unknown as ExtensionUIContext;
 		const settings = Settings.isolated({ "compaction.enabled": false });
 		const ask = new AskTool({ settings, getPlanModeState: () => undefined } as unknown as ToolSession);
-		const question = { id: "q", question: "Proceed?", options: [{ label: "yes" }, { label: "no" }] };
+		const html =
+			'<form><label>Proceed? <select name="q"><option>yes</option><option>no</option></select></label></form>';
 		const b = await peer(
 			{ ZMX_SESSION: "b" },
 			{
@@ -501,14 +501,9 @@ describe("session inbox", () => {
 				settings,
 				tools: [ask as unknown as AgentTool],
 				script: index =>
-					index === 0
-						? { content: [{ type: "toolCall", name: "ask", arguments: { questions: [question] } }] }
-						: undefined,
+					index === 0 ? { content: [{ type: "toolCall", name: "ask", arguments: { html } }] } : undefined,
 			},
 		);
-		const dark = await getThemeByName("dark");
-		if (!dark) throw new Error("theme unavailable");
-		setThemeInstance(dark);
 		const work = b.session.prompt("work");
 		await until(() => dialogOpened, "ask dialog");
 
@@ -519,10 +514,7 @@ describe("session inbox", () => {
 		expect(dialogSignal?.aborted).toBe(false);
 		expect(b.session.messages.some(message => message.role === "toolResult")).toBe(false);
 
-		answer({
-			kind: "submit",
-			results: [{ id: "q", question: "Proceed?", options: ["yes", "no"], multi: false, selectedOptions: ["yes"] }],
-		});
+		answer({ data: { q: "yes" } });
 		await work;
 		await until(() => a.replies.length === 1, "auto");
 		const toolResult = b.session.messages.find(message => message.role === "toolResult");
@@ -904,7 +896,7 @@ describe("session inbox", () => {
 		const b = await peer({ ZMX_SESSION: "b" }, { delays: [100] });
 		let endedAt = 0;
 		b.session.subscribe(event => {
-			if (event.type === "agent_end" && (event.yielded ?? event.isTerminal !== false)) endedAt = Date.now();
+			if (event.type === "agent_end") endedAt = Date.now();
 		});
 		await a.host.send(entryOf(b), { kind: "message", text: "ping" });
 		await until(() => a.replies.length === 1, "auto");
@@ -1053,7 +1045,7 @@ describe("session inbox", () => {
 			void until(() => prompts(b).length === 2, "message 2 in b").then(() => settle.call(this, ticket));
 		});
 		b.session.subscribe(event => {
-			if (fired || event.type !== "agent_end" || !(event.yielded ?? event.isTerminal !== false)) return;
+			if (fired || event.type !== "agent_end") return;
 			fired = true;
 			void a.host.reply(id, { text: "two" });
 		});
@@ -1093,19 +1085,19 @@ describe("session inbox", () => {
 				},
 			);
 			// The tail: a message that reaches B's queue as run 0 ends.
-			let tailed = false;
+			let loopEnds = 0;
 			b.session.agent.subscribe(event => {
-				if (tailed || event.type !== "agent_end") return;
-				tailed = true;
+				if (event.type !== "agent_end" || ++loopEnds !== 1) return;
 				b.session.agent.followUp({
 					role: "user",
 					content: [{ type: "text", text: "tail" }],
 					timestamp: Date.now(),
 				});
 			});
-			const ends: AgentSessionEvent[] = [];
+			// The session ends the run once, after both core loops have finished.
+			const ends: number[] = [];
 			b.session.subscribe(event => {
-				if (event.type === "agent_end") ends.push(event);
+				if (event.type === "agent_end") ends.push(loopEnds);
 			});
 			const work = b.session.prompt("work");
 			await until(() => b.calls.length === 1, `case ${tailCase}: b's run 0`);
@@ -1115,11 +1107,14 @@ describe("session inbox", () => {
 				expect((await a.host.reply(id, { text: "m1" })).status).toBe("queued");
 			}
 			await work;
-			await until(() => ends.length >= 2, `case ${tailCase}: the tail's end`);
 			await b.session.waitForIdle();
 			await Bun.sleep(100);
 			const context = `case ${tailCase}`;
-			expect(ends[0], context).toMatchObject({ type: "agent_end", isTerminal: false });
+			expect(ends, context).toEqual([2]);
+			expect(
+				b.calls.some(call => lastUserText(call) === "tail"),
+				context,
+			).toBe(true);
 			if (tailCase === 3) {
 				expect(prompts(b), context).toHaveLength(2);
 				expect(decisions(a), context).toHaveLength(1);

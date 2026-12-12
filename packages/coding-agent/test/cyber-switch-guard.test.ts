@@ -145,8 +145,9 @@ describe("cyber switch guard", () => {
 	});
 
 	it("does not guard switches while cyber mode is off", async () => {
-		const { controls } = createControls({ allowlist: [allowed], cyber: false, current: MODELS[0]! });
+		const { controls, recorded } = createControls({ allowlist: [allowed], cyber: false, current: MODELS[0]! });
 
-		await expect(controls.setModelTemporary(excluded)).resolves.toBeUndefined();
+		await expect(controls.setModelTemporary(excluded)).resolves.toBe(true);
+		expect(recorded).toEqual([formatModelString(excluded)]);
 	});
 });

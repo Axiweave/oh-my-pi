@@ -24,6 +24,7 @@ import {
 	MASTER_FOREGROUND_BASH_REFUSAL,
 	MASTER_MODE_CONTEXT_MESSAGE_TYPE,
 	MASTER_SERVICE_BASH_REFUSAL,
+	MASTER_TASK_REFUSAL,
 	MASTER_WAIT_REFUSAL,
 	masterRefusal,
 } from "@oh-my-pi/pi-coding-agent/session/master-mode";
@@ -60,12 +61,20 @@ const TEXT_BY_KIND: Record<Exclude<Expected, typeof ALLOW | "other">, string> = 
 const GUARD_TABLE: Array<[string, unknown, Expected]> = [
 	["task", {}, ALLOW],
 	["task", { tasks: [] }, ALLOW],
-	["bash", { command: "bun test", async: true }, ALLOW],
-	["bash", { command: "bun test", async: true, name: "  " }, ALLOW],
+	["bash", { command: "bun test &" }, ALLOW],
+	["bash", { command: "bun test &", name: "  " }, ALLOW],
+	["bash", { command: "bun test & git status &" }, ALLOW],
+	["bash", { command: "bun test; git status &" }, "foreground-bash"],
+	["bash", { command: "bun test & git status" }, "foreground-bash"],
+	["bash", { command: "bun test # &" }, "foreground-bash"],
+	["bash", { command: "bun test &&" }, "foreground-bash"],
+	["bash", { command: "" }, "foreground-bash"],
+	["bash", {}, "foreground-bash"],
 	["bash", { command: "bun test" }, "foreground-bash"],
-	["bash", { command: "bun test", async: false }, "foreground-bash"],
-	["bash", { command: "bun test", async: "true" }, "foreground-bash"],
-	["bash", { command: "bun dev", async: true, name: "dev" }, "service-bash"],
+	["bash", { command: "bun test", async: true }, "foreground-bash"],
+	["bash", { command: "echo '&'" }, "foreground-bash"],
+	["bash", { command: "bun dev &", name: "dev" }, "service-bash"],
+	["bash", { command: "bun dev &", pty: true }, "service-bash"],
 	...ALLOWED_NAMES.filter(name => name !== "task").map((name): [string, unknown, Expected] => [name, {}, ALLOW]),
 	["write", { path: "agent://worker-1", content: "hi" }, ALLOW],
 	["write", { path: "out://reply", content: "hi" }, ALLOW],
@@ -127,6 +136,12 @@ describe("masterRefusal", () => {
 		}
 	});
 
+	it("requires a supported shell to recognize background jobs", () => {
+		const args = { command: "bun test &" };
+		expect(masterRefusal("bash", args, "/bin/zsh")).toBeUndefined();
+		expect(masterRefusal("bash", args, "cmd.exe")).toBe(MASTER_FOREGROUND_BASH_REFUSAL);
+	});
+
 	it("refuses every tool name off the allowlist (seeded property)", () => {
 		const seed = Number(Bun.env.MASTER_GUARD_SEED ?? Math.floor(Math.random() * 2 ** 32));
 		console.log(`master-mode-guard property seed: ${seed}`);
@@ -138,7 +153,7 @@ describe("masterRefusal", () => {
 			let name = "";
 			for (let i = 0; i < length; i++) name += alphabet[Math.floor(random() * alphabet.length)];
 			if (ALLOWED_NAMES.includes(name) || name === "bash" || name === "write") continue;
-			const args = random() < 0.5 ? { async: true, path: "agent://x", command: "x" } : {};
+			const args = random() < 0.5 ? { path: "agent://x", command: "x &" } : {};
 			expect(masterRefusal(name, args), `seed ${seed}, name ${JSON.stringify(name)}`).toBeString();
 			checked++;
 		}
@@ -148,6 +163,7 @@ describe("masterRefusal", () => {
 		const refusals = GUARD_TABLE.map(([tool, args]) => masterRefusal(tool, args)).filter(
 			(text): text is string => text !== undefined,
 		);
+		refusals.push(MASTER_TASK_REFUSAL);
 		expect(refusals.length).toBeGreaterThan(10);
 		for (const text of refusals) {
 			expect(text.startsWith("Master mode is on.")).toBe(true);
@@ -302,6 +318,8 @@ describe("AgentSession master mode", () => {
 		await session.prompt("Plan the work");
 
 		expect(count(seen[0])).toBe(1);
+		expect(seen[0]).toContain("NEVER select an agent marked BLOCKING");
+		expect(seen[0]).toContain("cmd &");
 		const held = masterMessages();
 		expect(held).toHaveLength(1);
 		expect(held[0].role === "custom" && held[0].display).toBe(false);

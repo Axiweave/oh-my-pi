@@ -17,12 +17,14 @@
  */
 import { type AssistantMessage, completeSimple, retryTransientCompletion } from "@oh-my-pi/pi-ai";
 import { logger, prompt } from "@oh-my-pi/pi-utils";
+import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";
 import { cyberAllowsModel } from "../config/cyber-mode";
 import { formatModelString, getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
 import { roleCandidatePool } from "../config/model-roles";
 import type { Settings } from "../config/settings";
 import speechRewritePrompt from "../prompts/system/speech-rewrite.md" with { type: "text" };
+import { journalCompletion, type ModelUsageLedger } from "../session/model-usage-journal";
 
 const SYSTEM_PROMPT = prompt.render(speechRewritePrompt);
 // Rewrite budget: a paragraph in, a spoken paragraph (usually shorter) out.
@@ -44,6 +46,9 @@ export interface SpeechEnhancerDeps {
 	metadataResolver?: (provider: string) => Record<string, unknown> | undefined;
 	/** Cyber report channel for the role this rewrite resolves through (FR-011). */
 	reportCyberRoleWithoutModel?: (role: string, excludedSelector: string) => void;
+	getSessionProvider?: () => string | undefined;
+	/** The session being spoken; each rewrite request is journaled there as `speech-rewrite`. */
+	usageLedger?: Partial<ModelUsageLedger>;
 }
 
 function extractText(content: AssistantMessage["content"]): string {
@@ -77,11 +82,15 @@ export class SpeechEnhancer {
 			// `@tiny` expands a configured `modelRoles.tiny` and otherwise falls
 			// through tiny's alias to the smol priority chain — unlike bare role
 			// lookup, this resolves even with no roles configured.
-			const model = resolveModelRoleValue("@tiny", roleCandidatePool("tiny", settings, registry), {
+			const pool = roleCandidatePool("tiny", settings, registry);
+			const eligible = cfgOffline.get(settings)
+				? pool.filter(candidate => candidate.provider === this.#deps.getSessionProvider?.())
+				: pool;
+			const model = resolveModelRoleValue("@tiny", eligible, {
 				settings,
 				matchPreferences: getModelMatchPreferences(settings),
 			}).model;
-			if (!model) return null;
+			if (!model || (cfgOffline.get(settings) && model.provider !== this.#deps.getSessionProvider?.())) return null;
 			// Cyber mode: `@tiny` falls through to the role's static priority chain
 			// when no role is configured, and that chain is not a configured role
 			// value, so the protection never rewrites it. A background rewrite MUST
@@ -98,14 +107,20 @@ export class SpeechEnhancer {
 			if (!apiKey) return null;
 			// Resolve metadata after getApiKey so the session-sticky credential is recorded first.
 			const metadata = this.#deps.metadataResolver?.(model.provider);
+			const bounded = boundBlock(block);
+			const journal = journalCompletion(this.#deps.usageLedger, { purpose: "speech-rewrite", role: "tiny" });
 			const response = await retryTransientCompletion(
-				() => {
+				async () => {
+					if (cfgOffline.get(settings) && model.provider !== this.#deps.getSessionProvider?.()) {
+						throw new Error("Speech rewrite provider no longer matches the active session provider.");
+					}
+					if (!cyberAllowsModel(settings, model)) throw new Error("Cyber mode excludes the speech rewrite model.");
 					const timeout = AbortSignal.timeout(REWRITE_TIMEOUT_MS);
-					return completeSimple(
+					const attempt = await completeSimple(
 						model,
 						{
 							systemPrompt: [SYSTEM_PROMPT],
-							messages: [{ role: "user", content: boundBlock(block), timestamp: Date.now() }],
+							messages: [{ role: "user", content: bounded, timestamp: Date.now() }],
 						},
 						{
 							apiKey: registry.resolver(model, sessionId),
@@ -116,6 +131,11 @@ export class SpeechEnhancer {
 							signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 						},
 					);
+					// Reported per attempt: a transient retry was billed too and would otherwise be replaced.
+					// An on-device model bills nothing and its failure may never have reached the worker,
+					// so only a rewrite it produced is journaled.
+					if (model.api !== "local-inference" || attempt.stopReason === "stop") journal?.(attempt, bounded);
+					return attempt;
 				},
 				{ signal, provider: model.provider },
 			);

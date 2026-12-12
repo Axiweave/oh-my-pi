@@ -1,18 +1,13 @@
-import { beforeAll, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { isReviewPlanActive } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { cfgReviewUsesPlan } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
 import { buildReviewPlanArgumentCompletions } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-completions";
 import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
 
 const PLAN = "anthropic/claude-opus-4-6";
 const REVIEWER = "openai-codex/gpt-5.5";
-
-beforeAll(async () => {
-	await initTheme(false);
-});
 
 /** A session stub whose switch follows its own `setReviewPlan` calls, over real role settings. */
 function createRuntime(options: { enabled?: boolean; plan?: boolean } = {}) {
@@ -35,13 +30,12 @@ function createRuntime(options: { enabled?: boolean; plan?: boolean } = {}) {
 		}),
 	};
 	const ctx = {
-		editor: { setText: vi.fn() },
+		composer: { clearDraft: vi.fn() },
 		showStatus,
 		showError: vi.fn(),
-		statusLine: { invalidate: vi.fn() },
+		statusLine: { refresh: vi.fn() },
 		updateEditorBorderColor: vi.fn(),
 		focusedAgentId: undefined,
-		ui: { requestRender: vi.fn() },
 		settings,
 		session,
 	} as unknown as InteractiveModeContext;

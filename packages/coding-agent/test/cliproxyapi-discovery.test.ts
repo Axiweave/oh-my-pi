@@ -225,7 +225,7 @@ test("CLIProxyAPI selects compaction and thinking by model family", async () => 
 	});
 	expect(models[1]).toMatchObject({
 		api: "anthropic-messages",
-		remoteCompaction: { enabled: true },
+		remoteCompaction: { api: "anthropic-messages", enabled: true },
 		thinking: { mode: "anthropic-adaptive", efforts: ["low", "medium", "high"] },
 	});
 	expect(models[2]?.remoteCompaction).toBeUndefined();
@@ -309,7 +309,7 @@ ${settings}`,
 		});
 		expect(restored.find("proxy-settings", "claude-sonnet-4-6")).toMatchObject({
 			api: "anthropic-messages",
-			remoteCompaction: { enabled: true },
+			remoteCompaction: { api: "anthropic-messages", enabled: true },
 		});
 		for (const id of ["gpt-5.4", "claude-sonnet-4-6"]) {
 			expect(

@@ -1,6 +1,6 @@
 /**
  * Contract: after a debate plan is approved, the implementation-review state
- * keeps the session converging on `ask`/`write xd://propose`, and the reviewer
+ * keeps the session converging on `ask`/`propose`, and the reviewer
  * only ever runs against the exact approved plan bytes.
  *
  *  T1. Plan integrity: a mutated or missing plan file yields mismatch guidance
@@ -24,6 +24,7 @@ import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
+import { fixedAdvisorTools } from "./helpers/agent-session-setup";
 
 function makeTool(name: string): AgentTool {
 	return {
@@ -84,6 +85,7 @@ describe("AgentSession implementation review", () => {
 		const toolRegistry = new Map<string, AgentTool>([
 			["ask", makeTool("ask")],
 			["write", makeTool("write")],
+			["propose", makeTool("propose")],
 			["read", makeTool("read")],
 		]);
 		const mock = createMockModel({ responses });
@@ -106,8 +108,8 @@ describe("AgentSession implementation review", () => {
 			}),
 			modelRegistry,
 			toolRegistry,
-			builtInToolNames: ["ask", "write", "read"],
-			advisorTools: [],
+			builtInToolNames: [...toolRegistry.keys()],
+			advisorTools: fixedAdvisorTools(),
 			...(runImplReviewer ? { runImplReviewer } : {}),
 		});
 		session = created;
@@ -189,12 +191,13 @@ describe("AgentSession implementation review", () => {
 		const harness = createSession([], async () => consensusVerdict);
 		const approved = "# Impl plan\n\nStep 1.\n";
 		await writePlan(harness.session, "local://impl-plan.md", approved);
-		await harness.session.setActiveToolsByName(["read", "write"]);
 		harness.session.beginImplReview("local://impl-plan.md", {
 			planHash: hashPlanContent(approved),
 			planTitle: "impl-plan",
 			restoreTools: ["read"],
 		});
+		await harness.session.setActiveToolsByName(["read"]);
+		expect(harness.session.getActiveToolNames()).toEqual(["read", "propose"]);
 
 		const accepted = await harness.session.prepareImplReviewProposal(proposalContext());
 		expect(accepted.details).toEqual({ outcome: "consensus", round: 1 });
@@ -236,10 +239,12 @@ describe("AgentSession implementation review", () => {
 				{ content: ["implementing C"] },
 				{ content: [{ type: "toolCall", name: "read", arguments: { path: "c" } }] },
 				{ content: ["implementing D"] },
+				{ content: ["wrapped up"] },
 				// Second review contract after the terminal consensus.
 				{ content: ["second review A"] },
 				{ content: [{ type: "toolCall", name: "read", arguments: { path: "d" } }] },
 				{ content: ["second review B"] },
+				{ content: ["awaiting review"] },
 			],
 			async () => consensusVerdict,
 		);
@@ -269,6 +274,7 @@ describe("AgentSession implementation review", () => {
 		});
 		await harness.session.prompt("implement the follow-up");
 		await harness.session.waitForIdle();
-		expect(countReminders(harness.session.agent.state.messages)).toBeGreaterThanOrEqual(4);
+		expect(countReminders(harness.session.agent.state.messages)).toBe(5);
+		expect(harness.mock.calls).toHaveLength(12);
 	});
 });

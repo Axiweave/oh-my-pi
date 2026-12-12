@@ -26,8 +26,8 @@ import {
 	type SessionEntry,
 } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { cfgToolsXdevDocs, cfgToolsXdevInlineDevices } from "@oh-my-pi/pi-coding-agent/tools/settings";
-import type { XdevState } from "@oh-my-pi/pi-coding-agent/tools/xdev";
+import { cfgToolsCommandDocs, cfgToolsCommandInline } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import type { ToolCommandState } from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
@@ -401,28 +401,27 @@ function builtinTool(name: string): AgentTool {
 	};
 }
 
-/** A session wired like the xd:// mount-notice tests: MCP devices inlined under "builtins" docs. */
-function startXdevSession(manager: SessionManager): { session: AgentSession; requests: Message[][] } {
-	const xdev: XdevState = {
+/** Mount the MCP tools as commands with inline documentation. */
+function startCommandSession(manager: SessionManager): { session: AgentSession; requests: Message[][] } {
+	const toolCommands: ToolCommandState = {
 		tools: new Map(),
 		mountedNames: new Set(),
-		builtInNames: new Set(["read", "write"]),
+		builtInNames: new Set(["read", "write", "bash"]),
 		isActive: () => true,
 	};
-	const tools = [builtinTool("read"), builtinTool("write"), mcpDevice("search") as unknown as AgentTool];
-	for (const tool of tools) xdev.tools.set(tool.name, tool);
+	const tools = [builtinTool("read"), builtinTool("bash"), mcpDevice("search") as unknown as AgentTool];
+	for (const tool of tools) toolCommands.tools.set(tool.name, tool);
 	const started = startSession(manager, {
 		tools,
 		config: {
-			toolRegistry: xdev.tools,
-			builtInToolNames: ["read", "write"],
-			ensureWriteRegistered: async () => true,
+			toolRegistry: toolCommands.tools,
+			builtInToolNames: ["read", "bash"],
 			rebuildSystemPrompt: async toolNames => ({ systemPrompt: [`tools:${toolNames.join(",")}`] }),
-			xdev,
+			toolCommands,
 		},
 	});
-	cfgToolsXdevDocs.set(started.session.settings, "builtins");
-	cfgToolsXdevInlineDevices.set(started.session.settings, ["mcp__nucleus_*"]);
+	cfgToolsCommandDocs.set(started.session.settings, "builtins");
+	cfgToolsCommandInline.set(started.session.settings, ["mcp__nucleus_*"]);
 	return started;
 }
 
@@ -501,10 +500,10 @@ describe("fork start reminder lifecycle property", () => {
 		);
 	});
 
-	it("keeps xd:// mount notices ahead of the reminder and the reminder directly before the first prompt", async () => {
+	it("keeps command mount notices ahead of the reminder and the reminder directly before the first prompt", async () => {
 		const extraDevices = ["fetch", "list", "status"] as const;
 		await runSeededCases(
-			"fork start reminder xd:// notice property",
+			"fork start reminder command notice property",
 			SEED ^ 0x033,
 			random => {
 				const cases: { kind: SourceKind; devices: string[] | null }[] = SOURCE_KINDS.flatMap(kind => [
@@ -522,7 +521,7 @@ describe("fork start reminder lifecycle property", () => {
 				const forkMarker = marker(manager);
 				const reminder = reminderLlm(forkMarker);
 				const history = convertToLlm(manager.buildSessionContext().messages);
-				const { session, requests } = startXdevSession(manager);
+				const { session, requests } = startCommandSession(manager);
 				if (testCase.devices) await session.refreshMCPTools(testCase.devices.map(mcpDevice));
 
 				await send(session, "FIRST-PROMPT");
@@ -530,7 +529,7 @@ describe("fork start reminder lifecycle property", () => {
 				const request = requests[0]!;
 				expectHistoryThenReminderThenPrompt(request, history, reminder, "FIRST-PROMPT");
 				const notices = request.flatMap((message, index) =>
-					messageText(message).includes("xd:// device inventory changed.") ? [index] : [],
+					messageText(message).includes("Tool command inventory changed.") ? [index] : [],
 				);
 				expect(notices.length).toBe(testCase.devices ? 1 : 0);
 				const reminderIndex = indexesOfReminder(request, reminder)[0]!;
@@ -538,7 +537,7 @@ describe("fork start reminder lifecycle property", () => {
 					expect(noticeIndex).toBeGreaterThanOrEqual(history.length);
 					expect(noticeIndex).toBeLessThan(reminderIndex);
 					for (const device of testCase.devices!.slice(1)) {
-						expect(messageText(request[noticeIndex]!)).toContain(`xd://mcp__nucleus_${device}`);
+						expect(messageText(request[noticeIndex]!)).toContain(`mcp__nucleus_${device}`);
 					}
 				}
 				expect(storedReminders(manager).length).toBe(1);

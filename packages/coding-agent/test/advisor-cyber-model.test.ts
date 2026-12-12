@@ -29,7 +29,7 @@ import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
+import { createInMemoryAuthStorage, fixedAdvisorTools } from "./helpers/agent-session-setup";
 
 const slowChainHit = getBundledModel("anthropic", "claude-opus-5");
 const allowlisted = getBundledModel("openai", "gpt-4o-mini");
@@ -95,7 +95,7 @@ describe("advisor runtime model under cyber mode protection", () => {
 			sessionManager: SessionManager.create(tempDir.path(), tempDir.path()),
 			settings,
 			modelRegistry,
-			advisorTools: [],
+			advisorTools: fixedAdvisorTools(),
 		});
 		session.subscribe(event => {
 			if (event.type === "notice")
@@ -164,7 +164,7 @@ describe("advisor runtime model under cyber mode protection", () => {
 			sessionManager: SessionManager.create(tempDir.path(), tempDir.path()),
 			settings,
 			modelRegistry,
-			advisorTools: [],
+			advisorTools: fixedAdvisorTools(),
 		});
 		// Subscribe only now, the way every mode does.
 		session.subscribe(event => {
@@ -196,7 +196,7 @@ describe("advisor runtime model under cyber mode protection", () => {
 			sessionManager: SessionManager.create(tempDir.path(), tempDir.path()),
 			settings,
 			modelRegistry,
-			advisorTools: [],
+			advisorTools: fixedAdvisorTools(),
 		});
 		session.subscribe(event => {
 			if (event.type === "notice")

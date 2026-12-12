@@ -1,14 +1,9 @@
-import { beforeAll, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import type { CyberModeResult } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
 import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
 import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 import { cfgCyberMode } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-
-beforeAll(async () => {
-	await initTheme(false);
-});
 
 /** A session stub whose cyber state follows its own `setCyberMode` calls. */
 function createRuntime(options?: {
@@ -17,10 +12,10 @@ function createRuntime(options?: {
 	allowed?: string[];
 	refusal?: CyberModeResult["refusal"];
 }) {
-	const setText = vi.fn();
+	const clearDraft = vi.fn();
 	const showStatus = vi.fn();
 	const showError = vi.fn();
-	const invalidate = vi.fn();
+	const refresh = vi.fn();
 	const updateEditorBorderColor = vi.fn();
 	const settings = Settings.isolated({});
 	const allowed = options?.allowed ?? [];
@@ -40,21 +35,20 @@ function createRuntime(options?: {
 		setCyberMode,
 	};
 	return {
-		setText,
+		clearDraft,
 		showStatus,
 		showError,
-		invalidate,
+		refresh,
 		settings,
 		setCyberMode,
 		runtime: {
 			ctx: {
-				editor: { setText } as unknown as InteractiveModeContext["editor"],
+				composer: { clearDraft },
 				showStatus,
 				showError,
-				statusLine: { invalidate },
+				statusLine: { refresh },
 				updateEditorBorderColor,
 				focusedAgentId: undefined,
-				ui: { requestRender: vi.fn() },
 				settings,
 				session,
 			} as unknown as InteractiveModeContext,
