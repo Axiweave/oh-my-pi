@@ -9,6 +9,7 @@
 - Added GPT-6.3 Astra to the bundled `openai`, `opencode-zen`, `openrouter`, and `vercel-ai-gateway` models with its long-context pricing above 272K input, plus Codex pricing, 922K max input, and paid-plan gating once Codex discovery lists it
 - Added the OpenAI healthcare configurations `gpt-6-astra-healthcare`, `gpt-6.1-sol-healthcare`, `gpt-6.2-astra-healthcare`, and `gpt-6.2-sol-healthcare` to the bundled `openai` models, priced at OpenAI's long-context rates (2x input and cache, 1.5x output) above 272K input tokens. Web search from them runs on the healthcare model itself, so it searches the dedicated clinical index instead of the general web via `gpt-6-luna`
 - Added `uncached-instructions` compatibility flag, enabled for GPT-6.2 models on every host, which moves the system prompt out of the uncached Responses `instructions` field
+- Bundled GPT-6.2 Astra and Sol on `amazon-bedrock`, `azure`, `cloudflare-ai-gateway`, `commandcode`, `cursor`, `github-copilot`, `kilo`, `nanogpt`, `openai-codex`, `opencode-zen`, `openrouter`, `vercel-ai-gateway`, and `zenmux` (with their `-fast`, `-pro`, `-1m`, and `:batch` variants where the host lists them), and GPT-6.3 Astra on `openai-codex`, so these models resolve before discovery runs
 
 ### Fixed
 
