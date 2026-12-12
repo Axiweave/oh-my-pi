@@ -92,6 +92,14 @@ describe("default web chain", () => {
 		}
 	});
 
+	it("runs hosted search on a healthcare configuration itself so it reaches the clinical index", async () => {
+		await runSearchQuery(
+			{ query: "anything" },
+			{ authStorage, modelRegistry, sessionModel: sessionModel("openai", "gpt-6.2-sol-healthcare") },
+		);
+		expect(attempted.filter(selector => !selector.startsWith("web/"))).toEqual(["openai/gpt-6.2-sol-healthcare"]);
+	});
+
 	it("advances past a failing self-targeted hosted model without retrying its registry instance", async () => {
 		const active = { ...sessionModel("openai-codex", "gpt-6-luna") };
 
