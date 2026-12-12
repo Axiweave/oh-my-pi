@@ -40,6 +40,25 @@ The most capable agent surface that ships. Continuously tuned by real-world use 
 > while we evaluate how open contributions go. Depending on the results, the
 > vouch system may return.
 
+## What this fork adds
+
+- **Emacs integration** for [omp-ade.el](https://github.com/Axiweave/omp-ade.el): IDE selection and session state over MCP, composer packets, external-editor handoff, and Ghostel terminal support.
+- **A software factory**: [speckit-auto mode](#software-factory-speckit-auto) drives the spec-kit pipeline.
+- **Master mode orchestration**: the main session plans and delegates while it stays free to talk. See [docs/master-mode.md](docs/master-mode.md).
+- **An inbox between live sessions**: sessions send each other messages in threads. See [docs/session-inbox.md](docs/session-inbox.md).
+- **Debate plan review**: see [docs/debate-plan-mode.md](docs/debate-plan-mode.md).
+
+### Software factory (speckit-auto)
+
+After you clarify a spec, speckit-auto mode runs the rest of the spec-kit pipeline on its own: plan, tasks, analyze, implement, and converge. The phase commands (`/speckit.*`, including `/speckit.converge`) come from the [Axiweave/spec-kit](https://github.com/Axiweave/spec-kit) fork. The mode stays off in a project without them.
+
+- **The judge picks each step.** After each phase turn, an LLM judge reads the reply and picks the next step: advance, remediate, recheck, complete, or ask you. Fixed limits override the judge: at most 2 remediation rounds, `speckitAuto.convergeRounds` converge rounds (default 3), and no implement while a CRITICAL finding remains.
+- **Analyze findings go back for fixes.** When analyze reports a CRITICAL finding or offers to make its own fixes, the mode runs a remediation turn, then runs analyze again. It also runs analyze again after a fix that you ask for.
+- **It stops for you only on a real decision.** The run holds on a question, a phase error, a CRITICAL finding that remediation did not fix, or a failed judge check. Type your answer and the run continues. Esc pauses, `/speckit-auto resume` continues, and `/speckit-auto next` moves to the next phase.
+- **Turn it on.** `/speckit-auto <description>` starts a run from specify. `/speckit-auto-mode`, or the `app.speckitAuto.toggle` key (unbound by default), cycles off → on → on and stop before implement → off. `speckitAuto.defaultOnStartup` (`off`, `full`, or `tasks`) turns it on in new sessions, and a project `.omp/config.yml` overrides the global value. `--speckit-auto=full|tasks` sets it for one launch.
+- **Stop before implement.** The `tasks` scope ends the run after analyze and its fixes, so it does not edit code while other agents work.
+- **Spawned sessions and master mode.** `/spawn` works while the mode is on. A spec-kit spawn starts the new session with `/speckit.specify` and `--speckit-auto`, so each spawned session takes one feature through its own spec-kit flow. `spawn.worktree` gives each code task its own worktree and branch for a pull-request workflow. In master mode, the master spawns each new feature into its own worktree and branch. Master mode takes precedence, so speckit-auto stays off in the master session.
+
 ## Install
 
 This fork uses a local source build. Published `@oh-my-pi/pi-coding-agent` packages and the installers at `omp.sh` install upstream, not this fork.
