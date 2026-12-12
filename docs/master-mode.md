@@ -17,7 +17,7 @@ omp --master          # start in master mode (interactive only)
 - Entering shows `Master mode on: …` and a `Master` indicator in the status line.
 - Exiting shows `Master mode off.` The guard stops from the next tool call. A running turn continues. The per-turn message is removed from the context.
 - `/new`, `/clear`, and `/delete` keep the mode on. The new session saves it. With `plan.defaultOnStartup` on, plan mode stays off and shows `Exit master mode first.` In a spec-kit project with `speckitAuto.defaultOnStartup` on, speckit-auto stays off and shows `Speckit-auto mode stays off: master mode is on.`
-- Entering needs `async.enabled`. If it is off, `/master` shows `Master mode needs background work. Enable async.enabled.`
+- Entering needs a background job manager. If the session has none, `/master` shows `Master mode needs background work. This session has no background job manager.`
 
 ## Exclusion with other modes
 
@@ -52,7 +52,6 @@ While the mode is on, the guard runs before every main-agent tool call. A refuse
 
 `TaskTool` refuses with the `foreground-task` text when any of these is true:
 
-- `async.enabled` is off.
 - The session has no async job manager.
 - An agent type of the call has `blocking: true`.
 
@@ -100,7 +99,7 @@ omp does not save this message in the transcript.
 - `omp --master "prompt"` runs the prompt with the mode on.
 - With `--goal`, master mode starts first and the goal start prompt runs under it.
 - With `--print`, `--mode rpc`, `--mode acp`, or any non-interactive mode, omp exits with code 2: `--master requires an interactive terminal (not --print or --mode).`
-- With `async.enabled` off, startup plan mode, or `--plan-yolo`, the session starts without master mode and shows the reason.
+- With no background job manager, startup plan mode, or `--plan-yolo`, the session starts without master mode and shows the reason.
 - With a speckit-auto startup default, master mode wins and speckit-auto stays off.
 - On a resumed master session, nothing changes. The mode is already on.
 
