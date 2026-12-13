@@ -62,6 +62,7 @@ import { getApprovalGrants } from "../tools/approval-cache";
 import { wrapToolWithMetaNotice } from "../tools/output-meta";
 import { isFilesystemSourcePath } from "../tools/path-utils";
 import { supportsExternalThinking } from "../tools/think";
+import { supportsVideoRead } from "../tools/video-read";
 import { ToolAbortError, ToolError } from "../tools/tool-errors";
 import { checkToolInterception, formatInterceptionDenyReason } from "../tools/tool-interceptor";
 import {
@@ -198,13 +199,29 @@ export interface SettingsGatedToolDelta {
 /**
  * Renders the base prompt for an active tool set. `toolCommands` is the tool command state
  * to render: the live state, or a frozen prefix's committed roster when a
- * rebuild re-renders it. Supplied by `sdk.ts`; called on every prompt rebuild.
+ * rebuild re-renders it. `hiddenSkillNames` is the visibility selected for this render.
+ * Supplied by `sdk.ts`; called on every prompt rebuild.
  */
 export type SystemPromptRebuilder = (
 	toolNames: string[],
 	tools: Map<string, AgentTool>,
 	toolCommands: ToolCommandState | undefined,
+	hiddenSkillNames: ReadonlySet<string> | undefined,
 ) => Promise<BuildSystemPromptResult>;
+
+/** Session-local skill visibility retained across a warm park/revive. */
+export interface SkillVisibilitySnapshot {
+	readonly hiddenNames: ReadonlySet<string>;
+	/** May lag behind live visibility until the base prompt is rebuilt. */
+	readonly promptHiddenNames: ReadonlySet<string>;
+}
+
+const NO_HIDDEN_SKILLS: ReadonlySet<string> = new Set();
+/** A warm revival with no hides still holds the parked listing until its first model call. */
+export const EMPTY_SKILL_VISIBILITY: SkillVisibilitySnapshot = {
+	hiddenNames: NO_HIDDEN_SKILLS,
+	promptHiddenNames: NO_HIDDEN_SKILLS,
+};
 
 interface SessionToolsOptions {
 	autoApprove?: boolean;
@@ -212,6 +229,8 @@ interface SessionToolsOptions {
 	createVibeTools?: () => AgentTool[];
 	/** Creates the private `think` scratchpad tool for runtime setting changes. */
 	createThinkTool?: () => Promise<AgentTool | null>;
+	/** Creates the native `video_read` tool when a model switch lands on a model that supports it. */
+	createVideoReadTool?: () => Promise<AgentTool | null>;
 	builtInToolNames?: Iterable<string>;
 	/**
 	 * Whether a native built-in of this name is still available behind a same-name
@@ -244,6 +263,7 @@ interface SessionToolsOptions {
 	/** Tool catalog the initial base prompt renders ({@link BuildSystemPromptResult.toolCatalog}). */
 	systemPromptToolCatalog?: RenderedToolCatalog;
 	skills?: Skill[];
+	initialSkillVisibility?: SkillVisibilitySnapshot;
 	explicitSkills?: Skill[];
 	skillWarnings?: SkillWarning[];
 	skillsSettings?: SkillsSettings;
@@ -451,6 +471,8 @@ interface SessionAgentNoticeDetails {
  * notices until the next rebuild absorbs them.
  */
 interface PromptSurface {
+	/** Skill names omitted from the rendered listing. */
+	hiddenSkillNames: ReadonlySet<string>;
 	/** Skill-URI hints in `bash`/`read` (mid-session `/skillful` toggles). */
 	skillHintVisible: boolean;
 	/** `find` hints in `grep`/`glob`/`bash` (mid-session `find.enabled: auto` withdrawals after a judge rejection). */
@@ -518,6 +540,7 @@ export class SessionTools {
 	#toolRegistry: Map<string, AgentTool>;
 	#createVibeTools: (() => AgentTool[]) | undefined;
 	#createThinkTool: SessionToolsOptions["createThinkTool"];
+	#createVideoReadTool: SessionToolsOptions["createVideoReadTool"];
 	#installedVibeToolNames = new Set<string>();
 	/** An MCP refresh landed while vibe narrowed the active set; vibe exit activates its manager tools. */
 	#vibeDeferredMcpRefresh = false;
@@ -660,9 +683,9 @@ export class SessionTools {
 	/** Explicit `skillPaths` skills, re-added to every discovery so a reload keeps them. */
 	#explicitSkills: Skill[];
 	/** Skill names extensions hid from the listing (`ctx.hideSkill`); replaced, never mutated, on change. */
-	#hiddenSkillNames: ReadonlySet<string> = new Set();
-	/** {@link #hiddenSkillNames} as the last committed system prompt rendered it. */
-	#promptHiddenSkillNames: ReadonlySet<string> = this.#hiddenSkillNames;
+	#hiddenSkillNames: ReadonlySet<string>;
+	/** On warm revival, the parked prompt's hides until the first primary call captures the prompt. */
+	#restoredPromptHiddenSkillNames: ReadonlySet<string> | undefined;
 	/** The skill rediscovery in flight, shared by concurrent misses (see {@link shareSkillRediscovery}). */
 	#skillsRediscovery: Promise<readonly Skill[]> | undefined;
 	/** Earliest time (ms since epoch) a name no loaded skill owns may start another rediscovery. */
@@ -685,6 +708,7 @@ export class SessionTools {
 		this.#toolRegistry = options.toolRegistry ?? new Map();
 		this.#createVibeTools = options.createVibeTools;
 		this.#createThinkTool = options.createThinkTool;
+		this.#createVideoReadTool = options.createVideoReadTool;
 		this.#builtInToolNames = new Set(options.builtInToolNames ?? []);
 		this.#hasNativeTool = options.hasNativeTool;
 		this.#mcpManagerToolNames = new Set(options.mcpManagerToolNames ?? []);
@@ -721,6 +745,8 @@ export class SessionTools {
 				: undefined;
 		this.#skills = options.skills ?? [];
 		this.#promptSkills = this.#skills;
+		this.#hiddenSkillNames = options.initialSkillVisibility?.hiddenNames ?? NO_HIDDEN_SKILLS;
+		this.#restoredPromptHiddenSkillNames = options.initialSkillVisibility?.promptHiddenNames;
 		this.#skillWarnings = options.skillWarnings ?? [];
 		this.#skillsSettings = options.skillsSettings;
 		this.#skillsReloadable = options.skillsReloadable ?? true;
@@ -837,6 +863,13 @@ export class SessionTools {
 		return this.#hiddenSkillNames;
 	}
 
+	/** Captures the live hides and the hides rendered by the committed base; undefined means both are empty. */
+	snapshotSkillVisibility(): SkillVisibilitySnapshot | undefined {
+		const promptHiddenNames = this.#promptSurface.hiddenSkillNames;
+		if (this.#hiddenSkillNames.size === 0 && promptHiddenNames.size === 0) return undefined;
+		return { hiddenNames: this.#hiddenSkillNames, promptHiddenNames };
+	}
+
 	/**
 	 * Hides (or shows again) skill `name` in the `<skills>` listing and skill notices, for this session
 	 * only. Before the first message the system prompt is rebuilt at once; mid-session the prompt stays
@@ -859,8 +892,8 @@ export class SessionTools {
 	 * (a branch) announces the re-shown skills through the skill notice.
 	 */
 	clearHiddenSkills(): void {
-		if (this.#hiddenSkillNames.size === 0) return;
-		this.#hiddenSkillNames = new Set();
+		this.#restoredPromptHiddenSkillNames = undefined;
+		this.#hiddenSkillNames = NO_HIDDEN_SKILLS;
 	}
 
 	/** Whether {@link refreshSkills} rediscovers the list; false when it was fixed at creation (a subagent's). */
@@ -1004,9 +1037,10 @@ export class SessionTools {
 		return (this.#promptSurfaceScope.getStore() ?? this.#promptSurface).evalToolNames;
 	}
 
-	/** Derives the candidate surface from live state without publishing it. */
+	/** Derives the candidate surface without publishing it. */
 	#derivePromptSurface(): PromptSurface {
 		return {
+			hiddenSkillNames: this.#restoredPromptHiddenSkillNames ?? this.#hiddenSkillNames,
 			skillHintVisible: cfgSkillful.get(this.#host.settings) === true && this.#promptSkills.length > 0,
 			findHintVisible: this.getEnabledToolNames().includes("find"),
 			evalPreludes: this.#host.evalPreludes(),
@@ -1932,7 +1966,12 @@ export class SessionTools {
 					const built = await untilAborted(
 						signal,
 						this.#promptSurfaceScope.run(candidate, () =>
-							rebuildSystemPrompt(validToolNames, this.#toolRegistry, this.#toolCommands),
+							rebuildSystemPrompt(
+								validToolNames,
+								this.#toolRegistry,
+								this.#toolCommands,
+								candidate.hiddenSkillNames,
+							),
 						),
 					);
 					rebuiltSystemPrompt = built.systemPrompt;
@@ -1998,7 +2037,6 @@ export class SessionTools {
 			this.#promptToolShapes = rebuiltToolShapes;
 			this.#recordPromptRoster(validToolNames);
 			this.#promptModelKey = this.#currentPromptModelKey();
-			this.#promptHiddenSkillNames = this.#hiddenSkillNames;
 			this.#promptInlineDescriptors = this.#currentInlineDescriptors();
 			this.#promptTemplate = this.#currentPromptTemplate();
 			this.#setBasePromptToolCommandNames(rebuiltToolCommandCatalogNames);
@@ -2107,6 +2145,7 @@ export class SessionTools {
 	 */
 	recordPrimaryModelCall(prompt: string[]): void {
 		this.#restoredTranscript = undefined;
+		this.#restoredPromptHiddenSkillNames = undefined;
 		this.#capturedPromptDigest = systemPromptDigest(this.baseOfSystemPrompt(prompt));
 	}
 
@@ -2606,7 +2645,7 @@ export class SessionTools {
 	takeSkillNotice(): CustomMessage<SkillNoticeDetails> | undefined {
 		if (cfgSkillful.get(this.#host.settings) !== true) return undefined;
 		if (!this.getEnabledToolNames().some(name => toolReadsSkillUris(this.getToolByName(name)))) return undefined;
-		const promptHidden = this.#promptHiddenSkillNames;
+		const promptHidden = this.#promptSurface.hiddenSkillNames;
 		const known = new Map(
 			this.#promptSkills
 				.filter(skill => isSkillListed(skill, promptHidden))
@@ -2960,29 +2999,46 @@ export class SessionTools {
 	 * @returns false when enabling was requested but this session cannot build the tool.
 	 */
 	reconcileThinkTool(): Promise<boolean> {
-		return this.#setThinkToolActive(
+		return this.#setGatedToolActive(
+			"think",
 			cfgExternalThinking.get(this.#host.settings) && supportsExternalThinking(this.#host.model()),
+			this.#createThinkTool,
 		);
 	}
 
-	#setThinkToolActive(enabled: boolean): Promise<boolean> {
+	/**
+	 * Keeps the native `video_read` tool active exactly while the active model can call it, so a
+	 * model without native video reads is never told about a tool its requests do not carry.
+	 *
+	 * @returns false when enabling was requested but this session cannot build the tool.
+	 */
+	reconcileVideoReadTool(): Promise<boolean> {
+		return this.#setGatedToolActive("video_read", supportsVideoRead(this.#host.model()), this.#createVideoReadTool);
+	}
+
+	/** Activates or deactivates built-in `name`, constructing it with `create` the first time it is enabled. */
+	#setGatedToolActive(
+		name: string,
+		enabled: boolean,
+		create: (() => Promise<AgentTool | null>) | undefined,
+	): Promise<boolean> {
 		return this.runToolRegistryMutation(async () => {
 			const active = this.getEnabledToolNames();
 			if (!enabled) {
-				if (active.includes("think")) {
-					await this.#applyActiveToolsByName(active.filter(name => name !== "think"));
+				if (active.includes(name)) {
+					await this.#applyActiveToolsByName(active.filter(tool => tool !== name));
 				}
 				return true;
 			}
-			if (!this.#toolRegistry.has("think")) {
-				const tool = await this.#createThinkTool?.();
-				if (tool?.name !== "think") return false;
+			if (!this.#toolRegistry.has(name)) {
+				const tool = await create?.();
+				if (tool?.name !== name) return false;
 				const wrapped = this.#wrapRuntimeTool(tool);
 				this.#toolRegistry.set(wrapped.name, wrapped);
 				this.#builtInToolNames.add(wrapped.name);
 			}
-			if (!active.includes("think")) {
-				await this.#applyActiveToolsByName([...active, "think"]);
+			if (!active.includes(name)) {
+				await this.#applyActiveToolsByName([...active, name]);
 			}
 			return true;
 		});
@@ -3091,7 +3147,7 @@ export class SessionTools {
 		// winner.
 		const candidate = this.#derivePromptSurface();
 		const built = await this.#promptSurfaceScope.run(candidate, () =>
-			rebuildSystemPrompt(activeToolNames, this.#toolRegistry, this.#toolCommands),
+			rebuildSystemPrompt(activeToolNames, this.#toolRegistry, this.#toolCommands, candidate.hiddenSkillNames),
 		);
 		const promptTools = activeToolNames
 			.map(name => this.#toolRegistry.get(name))
@@ -3129,7 +3185,6 @@ export class SessionTools {
 				this.#basePromptReflectsRosterDelta = true;
 				this.#pendingToolRosterDeltaAfterBase = undefined;
 				this.#promptModelKey = this.#currentPromptModelKey();
-				this.#promptHiddenSkillNames = this.#hiddenSkillNames;
 				this.#promptInlineDescriptors = this.#currentInlineDescriptors();
 				this.#promptTemplate = this.#currentPromptTemplate();
 				this.#lastAppliedToolSignature = signature;
@@ -3162,7 +3217,7 @@ export class SessionTools {
 			mcpRoutes: this.#promptSurface.mcpRoutes,
 		};
 		const built = await this.#promptSurfaceScope.run(candidate, () =>
-			rebuildSystemPrompt(roster.toolNames, roster.tools, roster.toolCommands),
+			rebuildSystemPrompt(roster.toolNames, roster.tools, roster.toolCommands, candidate.hiddenSkillNames),
 		);
 		if (!samePromptBlocks(built.systemPrompt, previousBaseSystemPrompt)) return undefined;
 		return {
@@ -3176,7 +3231,6 @@ export class SessionTools {
 				this.#applyAgentSystemPrompt(this.#baseSystemPrompt);
 				invalidateToolSchemaMetadata(this.#host.agent.state.tools);
 				this.#promptModelKey = this.#currentPromptModelKey();
-				this.#promptHiddenSkillNames = this.#hiddenSkillNames;
 				this.#promptInlineDescriptors = this.#currentInlineDescriptors();
 				return true;
 			},

@@ -59,6 +59,7 @@ import {
 	cfgDisplayCollapseCommandCards,
 	cfgTerminalShowImages,
 	type ToolActivityMode,
+	usageItems,
 } from "@oh-my-pi/pi-coding-agent/modes/settings";
 import type {
 	InteractiveModeContext,
@@ -181,6 +182,7 @@ export function createSessionStub(
 		getEnabledToolNames: () => [],
 		getContextUsage: () => undefined,
 		getGoalModeState: () => undefined,
+		hasPendingImplReview: false,
 		refreshMCPTools: vi.fn(async () => {}),
 		setMCPPromptCommands: vi.fn(),
 		setActiveToolsByName: vi.fn(async () => {}),
@@ -536,6 +538,7 @@ export function createInteractiveModeContext(overrides: ContextOverrides = {}): 
 				shellVisualization: signal(true),
 				mcpMarkdown: signal(false),
 				readPreview: signal(false),
+				usageItems: signal(usageItems(contextSettings)),
 			},
 			pendingShellRuns: new ViewList(),
 			linkTargets: () => getAssistantMessageLinkTargets(built),
@@ -548,6 +551,7 @@ export function createInteractiveModeContext(overrides: ContextOverrides = {}): 
 				renderer: customType => built.viewSession.extensionRunner?.getMessageRenderer(customType),
 				onRenderError: () => {},
 				imageLinks: () => undefined,
+				audioFile: () => undefined,
 				skillPath: () => undefined,
 				actions: () => false,
 				hour12: () => undefined,

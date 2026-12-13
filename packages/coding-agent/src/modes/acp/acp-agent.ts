@@ -1415,8 +1415,8 @@ export class AcpAgent implements Agent {
 			release: releaseQueue,
 		};
 		await previousQueue.promise;
-		this.#throwIfRecordClosed(record);
 		try {
+			this.#throwIfRecordClosed(record);
 			return await run();
 		} finally {
 			releaseQueue();

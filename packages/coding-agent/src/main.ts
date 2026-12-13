@@ -2,7 +2,7 @@ import * as fsSync from "node:fs";
 import * as os from "node:os";
 import * as tty from "node:tty";
 import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
-import type { ImageContent, Model } from "@oh-my-pi/pi-ai";
+import type { AudioContent, ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { getModelPricingStatus, modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { ModelKind } from "@oh-my-pi/pi-catalog/types";
 import { ensureSqliteLockShim, errorMessage, isEnoent, isEnotdir } from "@oh-my-pi/pi-utils";
@@ -517,6 +517,7 @@ export async function submitInteractiveInput(
 					submittedAt: input.submittedAt,
 					...(input.richText && { richText: input.richText }),
 					images: input.images,
+					audios: input.audios,
 					streamingBehavior,
 					followUps: input.followUps,
 				});
@@ -656,6 +657,8 @@ export function createAcpSessionFactory(args: AcpSessionFactoryOptions): AcpSess
 		apiKeyProvider = provider;
 	};
 	return async (cwd, factoryOptions) => {
+		// A long-running ACP server outlives rule and context-file edits; each session/new re-reads them.
+		resetCapabilities();
 		const nextSettings = await args.settings.cloneForCwd(cwd);
 		const hydrateStartupModelCaches = args.modelRegistry.createStartupModelCacheHydrator();
 		const nextOptions = { ...args.baseOptions, hydrateStartupModelCaches };
@@ -783,6 +786,7 @@ async function runInteractiveMode(
 	spawnStartText?: string,
 	startupMaster = false,
 	startupSpeckitScope?: Args["speckitAuto"],
+	initialAudios?: AudioContent[],
 ): Promise<void> {
 	// Captured before setup: the setup wizard may replace the model the fallback warning describes.
 	const modelBeforeSetup = session.model;
@@ -1004,6 +1008,7 @@ async function runInteractiveMode(
 		await reportErrors(() =>
 			submitCliPrompt(cliPromptHost, initialMessage, {
 				images: initialImages,
+				audios: initialAudios,
 				streamingBehavior: "steer",
 				commandStart: initialCommandStart,
 			}),
@@ -2527,11 +2532,13 @@ export async function runRootCommand(
 		const {
 			initialMessage,
 			initialImages,
+			initialAudios,
 			commandStart: initialCommandStart,
 		} = buildInitialMessage({
 			parsed: initialArgs,
 			fileText: processedFiles?.text,
 			fileImages: processedFiles?.images,
+			fileAudios: processedFiles?.audios,
 			stdinContent: pipedInput,
 		});
 
@@ -2860,6 +2867,7 @@ export async function runRootCommand(
 					spawnStartText,
 					parsedArgs.master === true,
 					parsedArgs.speckitAuto,
+					initialAudios,
 				);
 			} finally {
 				startupLease?.dispose();
@@ -2874,6 +2882,7 @@ export async function runRootCommand(
 				messages: initialArgs.messages,
 				initialMessage,
 				initialImages,
+				initialAudios,
 				initialCommandStart,
 				printThoughts: initialArgs.printThoughts,
 				planYolo: parsedArgs.planYolo,

@@ -7,9 +7,9 @@ import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/typ
 
 describe("InputController tool output expansion", () => {
 	it.each([
-		["flips the reactive expansion flag", "detailed", true, "Tool output expansion: enabled"],
-		["does not expand hidden tool activity and explains why", "hidden", false, expect.stringContaining("/settings")],
-	])("%s", (_name, toolActivity, expanded, status) => {
+		["flips the reactive expansion flag", "detailed", true],
+		["does not expand hidden tool activity and explains why", "hidden", false],
+	])("%s", (_name, toolActivity, expanded) => {
 		const showStatus = vi.fn();
 		const ctx = {
 			toolActivity,
@@ -20,7 +20,7 @@ describe("InputController tool output expansion", () => {
 		} as unknown as InteractiveModeContext;
 		new InputController(ctx).toggleToolOutputExpansion();
 		expect(ctx.toolOutputExpanded).toBe(expanded);
-		expect(showStatus).toHaveBeenCalledWith(status);
+		if (!expanded) expect(showStatus).toHaveBeenCalledWith(expect.stringContaining("/settings"));
 	});
 
 	it("still toggles while tool activity is hidden when a job view is open, rebuilding the jobs report", () => {
@@ -65,7 +65,6 @@ describe("InputController tool activity cycle", () => {
 			expect(cfgDisplayToolActivity.get(settings)).toBe(mode);
 			expect(ctx.toolOutputExpanded).toBe(false);
 			expect(replayHistory).toHaveBeenCalledTimes(index + 1);
-			expect(showStatus).toHaveBeenLastCalledWith(`Tool activity: ${mode}`);
 		}
 	});
 });

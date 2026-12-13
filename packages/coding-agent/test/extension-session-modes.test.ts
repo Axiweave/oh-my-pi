@@ -197,6 +197,7 @@ describe("ctx.sessionModes in the interactive TUI", () => {
 		expect(changed(await modes.set({ mode: "vibe", action: "enter" }))).toBe(true);
 		expect(changed(await modes.set({ mode: "vibe", action: "enter" }))).toBe(false);
 		expect(refusal(await modes.set({ mode: "plan", action: "enter" }))).toBe("conflict");
+		expect(refusal(await modes.set({ mode: "precise", action: "enter" }))).toBe("conflict");
 		expect(refusal(await modes.set({ mode: "goal", action: "enter", objective: "ship" }))).toBe("conflict");
 		expect(events).toHaveLength(1);
 		expect(changed(await modes.set({ mode: "vibe", action: "exit" }))).toBe(true);
@@ -206,28 +207,81 @@ describe("ctx.sessionModes in the interactive TUI", () => {
 		expect(events).toHaveLength(2);
 	});
 
-	it.each(["vibe", "goal"] as const)("blocks /%s while /plan is paused and allows it after exit", async target => {
-		const { mode, modes } = await tui();
-		// Use the slash path so the test covers both the mode transition and the slash command's guard.
-		const enter = () =>
-			target === "vibe" ? mode.handleVibeModeCommand() : mode.handleGoalModeCommand("set Ship the release");
+	it("toggles precise mode exclusively against plan, vibe, and goal, and restores on session resume", async () => {
+		const seen: Array<[string, string]> = [];
+		const exited = Promise.withResolvers<void>();
+		const { session, modes } = await tui(pi => {
+			pi.on("mode_changed", event => {
+				seen.push([event.previous.precise.status, event.state.precise.status]);
+				if (event.previous.precise.status === "active" && event.state.precise.status === "inactive") {
+					exited.resolve();
+				}
+			});
+		});
 
-		await mode.handlePlanModeCommand();
-		expect(modes.getState().plan.status).toBe("active");
-		await enter();
-		expect(modes.getState()[target].status).toBe("inactive");
+		expect(changed(await modes.set({ mode: "precise", action: "enter" }))).toBe(true);
+		expect(session.getPreciseModeState()).toEqual({ enabled: true });
+		expect(changed(await modes.set({ mode: "precise", action: "enter" }))).toBe(false);
+		expect(refusal(await modes.set({ mode: "plan", action: "enter" }))).toBe("conflict");
+		expect(refusal(await modes.set({ mode: "vibe", action: "enter" }))).toBe("conflict");
+		expect(refusal(await modes.set({ mode: "goal", action: "enter", objective: "ship" }))).toBe("conflict");
 
-		await mode.handlePlanModeCommand();
-		expect(mode.planModePaused).toBe(true);
-		await enter();
-		expect(modes.getState()[target].status).toBe("inactive");
+		expect(changed(await modes.set({ mode: "precise", action: "exit" }))).toBe(true);
+		expect(session.getPreciseModeState()).toBeUndefined();
+		expect(changed(await modes.set({ mode: "precise", action: "exit" }))).toBe(false);
+		await exited.promise;
+		expect(seen).toEqual([
+			["inactive", "active"],
+			["active", "inactive"],
+		]);
 
-		await mode.handlePlanModeCommand();
-		expect(mode.planModePaused).toBe(false);
-		await enter();
+		// Session with journaled precise mode restores it at InteractiveMode.init()
+		const restored = await tui(undefined, undefined, s => {
+			s.sessionManager.appendModeChange("precise");
+		});
+		expect(restored.modes.getState().precise).toEqual({ status: "active" });
+		expect(restored.session.getPreciseModeState()).toEqual({ enabled: true });
+	});
 
-		expect(modes.getState().plan.status).toBe("inactive");
-		expect(modes.getState()[target].status).toBe("active");
+	it.each(["vibe", "precise", "goal"] as const)(
+		"blocks /%s while /plan is paused and allows it after exit",
+		async target => {
+			const { mode, modes } = await tui();
+			// Use the slash path so the test covers both the mode transition and the slash command's guard.
+			const enter = () =>
+				target === "vibe"
+					? mode.handleVibeModeCommand()
+					: target === "precise"
+						? mode.handlePreciseModeCommand()
+						: mode.handleGoalModeCommand("set Ship the release");
+
+			await mode.handlePlanModeCommand();
+			expect(modes.getState().plan.status).toBe("active");
+			await enter();
+			expect(modes.getState()[target].status).toBe("inactive");
+
+			await mode.handlePlanModeCommand();
+			expect(mode.planModePaused).toBe(true);
+			if (target === "precise") expect(refusal(await modes.set({ mode: target, action: "enter" }))).toBe("conflict");
+			await enter();
+			expect(modes.getState()[target].status).toBe("inactive");
+
+			await mode.handlePlanModeCommand();
+			expect(mode.planModePaused).toBe(false);
+			await enter();
+
+			expect(modes.getState().plan.status).toBe("inactive");
+			expect(modes.getState()[target].status).toBe("active");
+		},
+	);
+
+	it("keeps the implementation review active when an extension or the user tries to enter precise mode", async () => {
+		const { session, mode, modes } = await tui();
+		session.beginImplReview("local://auth-plan.md", { planHash: "plan-hash", planTitle: "auth" });
+		expect(refusal(await modes.set({ mode: "precise", action: "enter" }))).toBe("conflict");
+		expect(await mode.handlePreciseModeCommand("continue")).toBe(false);
+		expect(modes.getState().precise.status).toBe("inactive");
+		expect(session.sessionManager.buildSessionContext().mode).toBe("impl_review");
 	});
 
 	it("refuses a transition during a turn without touching it, then applies once idle", async () => {
@@ -420,6 +474,7 @@ describe("ctx.sessionModes in the interactive TUI", () => {
 		expect(modes.getState()).toEqual({
 			plan: { status: "inactive" },
 			vibe: { status: "inactive" },
+			precise: { status: "inactive" },
 			goal: { status: "inactive" },
 			loop: { status: "inactive" },
 		});
@@ -498,11 +553,14 @@ describe("ctx.sessionModes in the interactive TUI", () => {
 		for (const request of [
 			{ mode: "plan", action: "enter" },
 			{ mode: "vibe", action: "enter" },
+			{ mode: "precise", action: "enter" },
 			{ mode: "goal", action: "enter", objective: "Ship it" },
 			{ mode: "loop", action: "enter" },
 		] as const) {
 			expect(refusal(await modes.set(request))).toBe("conflict");
 		}
+		expect(await mode.handlePreciseModeCommand("continue")).toBe(false);
+		expect(mode.preciseModeEnabled).toBe(false);
 		expect([mode.planModeEnabled, mode.vibeModeEnabled, mode.goalModeEnabled, mode.loopModeEnabled]).toEqual([
 			false,
 			false,

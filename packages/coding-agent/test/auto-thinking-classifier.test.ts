@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import * as ai from "@oh-my-pi/pi-ai";
 import { Effort, type Model } from "@oh-my-pi/pi-ai";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { STANDARD_EFFORTS, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { classifyDifficulty } from "@oh-my-pi/pi-coding-agent/auto-thinking/classifier";
@@ -11,6 +11,7 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
 	AUTO_THINKING,
 	clampAutoThinkingEffort,
+	clampThinkingLevelToCeiling,
 	parseConfiguredThinkingLevel,
 	parseEffort,
 	parseThinkingLevel,
@@ -292,6 +293,14 @@ describe("auto thinking classifier helpers", () => {
 		expect(resolveProvisionalAutoLevel(devinModel)).toBeUndefined();
 	});
 
+	it("keeps persistent out of automatic and capped task efforts, even above max on the selector", () => {
+		const astra = getBundledModel("openai-codex", "gpt-6.3-astra")!;
+		expect(resolveTaskEffortLevel(astra, Effort.Max)).toBe(Effort.Max);
+		expect(clampAutoThinkingEffort(astra, Effort.Max)).toBe(Effort.Max);
+		expect(clampThinkingLevelToCeiling(astra, Effort.Persistent, Effort.Max)).toBe(Effort.Max);
+		expect(clampThinkingLevelToCeiling(astra, Effort.Persistent, Effort.High)).toBe(Effort.High);
+	});
+
 	it("maps task effort onto the next-upper eligible level of every possible supported ladder", () => {
 		// Slow reference: float positions, linear scan. Ties (k/n === i/5) occur at
 		// n = 5 and at the shared `max` endpoint (1 === 1); both sides are the same double.
@@ -305,9 +314,9 @@ describe("auto thinking classifier helpers", () => {
 			throw new Error("unreachable: the top eligible level is always at position 1");
 		};
 
-		// Every non-empty ordered subset of the canonical ladder (63 ladders).
-		for (let mask = 1; mask < 1 << THINKING_EFFORTS.length; mask++) {
-			const supported = THINKING_EFFORTS.filter((_, bit) => mask & (1 << bit));
+		// Every non-empty ordered subset of the standard depths (63 ladders).
+		for (let mask = 1; mask < 1 << STANDARD_EFFORTS.length; mask++) {
+			const supported = STANDARD_EFFORTS.filter((_, bit) => mask & (1 << bit));
 			const model = ladder(supported);
 			const results = TASK_EFFORTS.map(effort => resolveTaskEffortLevel(model, effort));
 			const label = `supported=[${supported.join(",")}] results=[${results.join(",")}]`;

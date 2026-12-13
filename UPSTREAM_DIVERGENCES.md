@@ -3,16 +3,16 @@
 This file records behavior that this fork intentionally keeps different from `can1357/oh-my-pi`.
 It is not a changelog. Each entry describes a current decision that upstream merges must preserve or retire explicitly.
 
-**Reviewed against:** `v19.5.1` on 2026-12-13.
+**Reviewed against:** `v19.6.0` on 2026-12-14.
 
-**Verification:** Git reported conflicts in 403 paths. Source setup, `bun check`, and `omp --smoke-test` passed with Bun 1.4.4.
-The launcher points to this checkout and reports `19.5.1`. Ghostel followed the working directory both directly and through tmux.
-The fork checks passed. All 265 TypeScript chunks ran, including the chunks after each failure. The separate UI run passed 388 tests.
-One extra upstream spelling test failed at `packages/natives/test/native.test.ts:96`. AppKit did not flag `recu`, so the automatic correction returned `null`.
-The pre-merge checkout did not have this test. A standalone Swift check also found no spelling error.
-`bun run test:rs` passed 8,820 tests with 6 skips. The doctests passed.
-The run used `PCRE2_SYS_STATIC=1`, `PI_ZSH_SRC=/usr/share/zsh/5.9`, and a temporary stock rsync 3.4.1.
-The installed rsync prints a 12-character item code instead of 11. The same mismatch occurred before the merge.
+**Verification:** Git reported 32 conflicted paths. With Bun 1.4.4 and host Rust nightly-2026-11-08, `bun run setup`, `bun check` (including Rust), and `omp --smoke-test` passed. The launcher resolved to this checkout and reported `omp/19.6.0`. Verification used `PCRE2_SYS_STATIC=1`, `PI_ZSH_SRC=/usr/share/zsh/5.9`, `OMP_FORCE_RUST_TASKS=1`, and temporary jj 0.47.1 and stock rsync 3.4.1 binaries.
+
+All 254 coding-agent chunks ran (2,358 files). The monthly allowance assertion omitted the fork's window ID. After correcting that expectation, the only failed chunk passed on replay (324 passed, 1 skipped). The 96 TSX files passed 400 tests, and the two remaining TS/JS files passed 11. Agent, AI, catalog, TUI and utils passed 13,753 tests with 283 skips. Targeted native checks passed 155 with 1 skip, apart from the spelling probe below. Ghostel followed startup and `/move` directly and through tmux. Two local CLIProxyAPI servers passed cold, warm, refresh and offline discovery checks.
+
+**Accepted baseline exceptions:** Both failures also occurred at `c27049b571` before the merge.
+
+- `bun run test:rs` exited 100 (8,833 passed, 1 failed, 6 skipped). In `entr::watching::postponing_waits_for_the_first_change`, `entr -p` ran before the test's first edit. A native macOS probe reproduced delivery of the file's creation and write events from before the FSEvents subscription. All six named Rust regression checks passed separately. The runner stopped before doctests; its doctest step passed separately (8 passed, 30 ignored).
+- The additional upstream spelling probe in `packages/natives/test/native.test.ts:96` expected `reçu`. AppKit did not flag `recu`, so the correction returned `null`. The other three spelling tests passed.
 
 ## Maintenance
 
@@ -33,8 +33,8 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Upstream as of `v18.12.2`:** Upstream resolves stalled OSC/DCS/APC strings by grammar (`091f36ca41` and follow-ups). A pending string head never takes the key flush timer, it is abandoned only after 5s without a read, and it then stays dormant for 10s so a late tail still completes it. This covers the fork's former 10-second kitty hold, so the fork dropped `stringHoldTimeout` and its interrupted-OSC filter. The fork keeps its torn-string discard exit on a fresh ESC.
 - **Upstream as of `v18.14.1`:** Upstream routes bracketed paste through its own path and drains the DA1 sentinel on exit. Both keep the fork's OSC 5522 receipt. Upstream's new link-hint mode (`alt+o`) drops an OSC 5522 packet that arrives while hint mode is active.
 - **Why:** Incomplete or stale transfers must not alter a draft or attach an image to the wrong destination. Local and legacy image routes stay unchanged.
-- **Key paths:** `packages/coding-agent/src/utils/enhanced-paste.ts`, `packages/coding-agent/src/modes/controllers/input-controller.ts`, `packages/coding-agent/src/modes/interactive-mode.ts`, `packages/tui/src/chat/image-loading.ts`, `packages/tui/src/stdin-buffer.ts`, and `packages/tui/src/tui.ts`.
-- **Checks:** `packages/coding-agent/test/utils/enhanced-paste.test.ts`, `packages/coding-agent/test/input-controller-enhanced-paste.test.ts`, `packages/coding-agent/test/image-input.test.ts`, `packages/tui/test/image-loading.test.ts`, `packages/tui/test/start-listener.test.ts`, and `packages/tui/test/stdin-buffer.test.ts`.
+- **Key paths:** `packages/coding-agent/src/utils/enhanced-paste.ts`, `packages/coding-agent/src/modes/controllers/input-controller.ts`, `packages/coding-agent/src/modes/interactive-mode.ts`, `packages/coding-agent/src/utils/image-loading.ts`, `packages/tui/src/driver/input/tokenizer.ts`, `packages/tui/src/driver/process/terminal-input.ts`.
+- **Checks:** `packages/coding-agent/test/utils/enhanced-paste.test.ts`, `packages/coding-agent/test/input-controller-enhanced-paste.test.ts`, `packages/coding-agent/test/image-input.test.ts`, `packages/coding-agent/test/utils/image-loading.test.ts`, `packages/tui/test/driver-io/terminal-input.test.ts`, `packages/tui/test/driver-io/tokenizer.test.ts`.
 
 ### Empty Enter with live-steering messages
 
@@ -86,12 +86,12 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 ### Project-local prompt history
 
 - **Decision:** Start Ctrl-R history in the active working directory and let Tab switch to all projects without changing the query.
-- **Decision:** Keep each prompt unique globally while preserving its membership and latest metadata in every recorded working directory.
+- **Decision:** Keep each prompt unique globally while preserving its membership and latest timestamp and session ID in every recorded working directory.
 - **Decision:** Omit transient lifecycle commands and non-interactive `/mcp add` arguments from persisted prompt history.
 - **Decision:** Upstream `v18.12.2` quarantines a damaged `history.db` and salvages its readable rows. The salvage also copies `history_locations` and each salvaged prompt's own directory, so project-local recall survives it. Every recall query, scoped or global, skips rows whose prompt, timestamp, or use count decodes with a foreign column type. A scoped query checks the timestamp of the location row it returns.
 - **Why:** Local-first results remove unrelated project prompts. The filter also removes stale actions and protects credentials in MCP command arguments.
-- **Key paths:** `packages/coding-agent/src/session/history-storage.ts`, `packages/tui/src/overlays/history-search.ts`, `packages/coding-agent/src/modes/controllers/selector-controller.ts`, and `packages/coding-agent/src/modes/controllers/input-controller.ts`.
-- **Checks:** `packages/coding-agent/test/history-storage-search.test.ts`, `packages/coding-agent/test/history-storage-sqlite-compat.test.ts`, `packages/coding-agent/test/modes/components/history-search.test.ts`, `packages/coding-agent/test/keybindings-selector-navigation.test.ts`, `packages/coding-agent/test/slash-commands/history-security.test.ts`, and `packages/coding-agent/test/input-controller-slash-history.test.ts`.
+- **Key paths:** `packages/coding-agent/src/session/history-storage.ts`, `packages/coding-agent/src/ui/overlays/pickers/history-search.tsx`, `packages/coding-agent/src/modes/controllers/selector-controller.ts`, and `packages/coding-agent/src/modes/controllers/input-controller.ts`.
+- **Checks:** `packages/coding-agent/test/history-storage-search.test.ts`, `packages/coding-agent/test/history-storage-session.test.ts`, `packages/coding-agent/test/history-storage-sqlite-compat.test.ts`, `packages/coding-agent/test/modes/components/history-search.test.ts`, `packages/coding-agent/test/ui/overlays/pickers/history-search.test.tsx`, `packages/coding-agent/test/keybindings-selector-navigation.test.ts`, `packages/coding-agent/test/slash-commands/history-security.test.ts`, and `packages/coding-agent/test/input-controller-slash-history.test.ts`.
 
 ### Debate plan workflow with implementation review
 
@@ -109,7 +109,7 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Appearance:** Keep the loader spinner when the footer hides the `pi` brand segment.
 - **Appearance:** Use the theme model color in this footer instead of the session accent.
 - **Why:** The fixed footer replaces the normal status layout, so upstream spinner and accent assumptions do not apply.
-- **Key paths:** `packages/tui/src/status-line/component.ts`, `packages/tui/src/components/composer/preferences.ts`, and `packages/coding-agent/src/modes/interactive-mode.ts`.
+- **Key paths:** `packages/coding-agent/src/ui/status/status-line.tsx`, `packages/coding-agent/src/ui/styles/composer/shapes.ts`, `packages/coding-agent/src/modes/interactive/frame.tsx`.
 - **Checks:** `packages/coding-agent/test/modes/components/status-line/component.test.ts` and `packages/coding-agent/test/interactive-mode-working-accent.test.ts`.
 
 ### Working message icon spacing
@@ -146,7 +146,7 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** Publish `session_state_changed` (`idle`, `working`, `needs-input`, `done`, `failed`) to the IDE MCP server at turn and modal-dialog boundaries, and re-announce it after every reconnect. Only the main session publishes: focusing a subagent sends nothing, and returning to main or closing an idle dialog re-announces how the main session's last turn ended instead of a blanket `idle`.
 - **Decision:** Carry the session working directory in every `session_state_changed` payload, and republish the unchanged state when the directory moves (`/wt`, `/move`, persistent `!cd`, cross-project `/resume`), so the editor can relabel a running session instead of showing its start directory.
 - **Why:** The model needs current editor context even when the editor or its endpoint restarts, and the editor needs the exact agent state instead of terminal-output guesses.
-- **Key paths:** `packages/coding-agent/src/discovery/ide.ts`, `packages/coding-agent/src/mcp/config.ts`, `packages/coding-agent/src/mcp/manager.ts`, `packages/coding-agent/src/mcp/ide-selection.ts`, `packages/coding-agent/src/session/ide-selection-reminder.ts`, `packages/tui/src/status-line/segments.ts`, `packages/coding-agent/src/mcp/ide-state.ts`, `packages/coding-agent/src/modes/controllers/event-controller.ts`, `packages/coding-agent/src/modes/controllers/extension-ui-controller.ts`, and `packages/coding-agent/src/modes/controllers/session-focus-controller.ts`.
+- **Key paths:** `packages/coding-agent/src/discovery/ide.ts`, `packages/coding-agent/src/mcp/config.ts`, `packages/coding-agent/src/mcp/manager.ts`, `packages/coding-agent/src/mcp/ide-selection.ts`, `packages/coding-agent/src/session/ide-selection-reminder.ts`, `packages/coding-agent/src/ui/status/segments.ts`, `packages/coding-agent/src/mcp/ide-state.ts`, `packages/coding-agent/src/modes/controllers/event-controller.ts`, `packages/coding-agent/src/modes/controllers/extension-ui-controller.ts`, and `packages/coding-agent/src/modes/controllers/session-focus-controller.ts`.
 - **Checks:** `packages/coding-agent/test/discovery/ide.test.ts`, `packages/coding-agent/test/mcp-manager-ide-reconnect.test.ts`, `packages/coding-agent/test/mcp/ide-selection.test.ts`, `packages/coding-agent/test/ide-selection-reminder.test.ts`, `packages/coding-agent/test/ide-selection-segment.test.ts`, `packages/coding-agent/test/mcp/ide-state.test.ts`, `packages/coding-agent/test/modes/controllers/event-controller-ide-state.test.ts`, `packages/coding-agent/test/modes/controllers/extension-ui-controller-ide-state.test.ts`, and `packages/coding-agent/test/modes/controllers/ide-state-approval.test.ts`.
 
 ### Pinned composer
@@ -155,13 +155,10 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** Preserve the pin after transcript history commits and cold startup.
 - **Decision:** Size filler from the current chrome and visible history. Let real content grow to full screen height and move older history into scrollback.
 - **Decision:** Use the current chrome height for history retirement. Save displaced command and tool rows before clipping the viewport.
-- **Decision:** Keep `RuntimeChildrenOptions.transient`. The report panel mounts as a transient root, so it clips the transcript without retiring rows.
-- **Upstream as of `v18.11.3`:** Upstream (`25d28798d9`, then #15820) bills chrome at a floor. It promotes the floor after an idle settle and feeds run state through `Composer.setRunActive`. The fork keeps current-chrome retirement and `RuntimeChildrenOptions.transient`. It does not carry the floor, `setRunActive`, `transientChrome`, or `selfClearingChrome`. It adopts upstream's `getFilledHistoryRows` slack, parked below the live rows. That slack is off while a bottom overlay restore is active.
-- **Upstream as of `v18.12.2`:** Upstream added `tui.completeScrollback` (default `false`), which bills all chrome at its current height instead of the floor. The fork already bills current chrome, so in the fork the setting only decides whether a transient root (a command report) also retires the rows it covers. Off keeps the clip-without-retire decision above.
-- **Upstream as of `v18.15.0`:** Upstream added `RuntimeChildrenOptions.nativeTail` for the pending shell row. The fork adopts it and still does not carry `transientChrome` or `selfClearingChrome`.
+- **Decision:** By default a transient report clips covered rows without retiring them. `tui.completeScrollback` lets those rows retire too. Keep the current chrome height for ordinary retirement in either mode.
 - **Why:** A stable input position reduces visual movement in long sessions.
-- **Key paths:** `packages/tui/src/prompt/composer.ts`, `packages/coding-agent/src/modes/interactive-mode.ts`, and `packages/tui/src/tui.ts`.
-- **Checks:** `packages/coding-agent/test/composer-pin-bottom.test.ts`, `packages/tui/test/composer-inline-shrink.test.ts`, `packages/tui/test/transcript-seam-loss.test.ts`, `packages/tui/test/report-panel.test.ts`, and `packages/coding-agent/test/startup-composer.test.ts`.
+- **Key paths:** `packages/coding-agent/src/ui/shell/dock.ts`, `packages/coding-agent/src/ui/shell/shell.ts`, `packages/coding-agent/src/modes/interactive/frame.tsx`, `packages/tui/src/term/backend.ts`.
+- **Checks:** `packages/coding-agent/test/composer-pin-bottom.test.ts`, `packages/coding-agent/test/ui/overlays/panels/report-panel.test.tsx`, `packages/coding-agent/test/startup-composer.test.ts`, `packages/coding-agent/test/welcome-history-resize.test.ts`.
 
 ### Full assistant text during streaming
 
@@ -173,9 +170,9 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Upstream as of `v18.10.4`:** Upstream (`ddb2cfff2b`) stops a batch before any block that would reach the screen. A streamed paragraph renders as several rows, so its rows above the screen were in neither the frame nor native history.
 - **Upstream as of `v18.14.1`:** Upstream retires the stable rows of an open code fence. The fork keeps its batch rule, and the open-fence retirement also applies in `#renderStreamingFrame`, together with upstream's link-hint steps.
 - **Why:** Users can read early assistant text before finalization, including unfinished paragraphs and open code fences.
-- **Key paths:** `packages/tui/src/prompt/composer.ts`, `packages/tui/src/chrome/transcript-container.ts` (`#measuredAppendBatch`, `#renderedAppendBatch`), `packages/coding-agent/src/modes/settings.ts`, and `packages/tui/src/tui.ts`.
-- **Checks:** `packages/coding-agent/test/composer-streaming-scrollback.test.ts`, `packages/tui/test/transcript-container.test.ts`, and `packages/tui/test/history-frame-plan.test.ts`.
-- **Known gap:** CLI startup still requests history clearing in `startup-composer.ts`. This predates `v18.3.2`. The composer checks do not verify shell-history preservation through that caller. Keep the preservation decision.
+- **Key paths:** `packages/coding-agent/src/modes/startup-composer.ts`, `packages/coding-agent/src/modes/interactive/frame.tsx`, `packages/tui/src/host.ts`, `packages/tui/src/term/backend.ts`.
+- **Checks:** `packages/coding-agent/test/composer-streaming-scrollback.test.ts`, `packages/coding-agent/test/startup-composer.test.ts`, `packages/tui/test/term/backend.test.tsx`.
+- **Startup:** The early composer passes the saved streaming preference alongside `clearHistory`. The terminal host skips the display reset when streaming scrollback is enabled.
 
 ### Collapsed command cards
 
@@ -184,15 +181,15 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** Gate both card kinds at render time with `display.collapseCommandCards` (default on).
 - **Decision:** Preserve compact command cards for steering and follow-up messages. Queue labels and restored drafts use the original command and arguments.
 - **Why:** The transcript should show the submitted command without repeating expanded template text.
-- **Key paths:** `packages/coding-agent/src/config/prompt-templates.ts`, `packages/coding-agent/src/extensibility/slash-commands.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/tui/src/chat/user-message.ts`, `packages/tui/src/chat/chat-transcript-builder.ts`, `packages/coding-agent/src/modes/utils/ui-helpers.ts`, `packages/coding-agent/src/modes/controllers/selector-controller.ts`, and `packages/coding-agent/src/modes/settings.ts`.
+- **Key paths:** `packages/coding-agent/src/config/prompt-templates.ts`, `packages/coding-agent/src/extensibility/slash-commands.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/coding-agent/src/ui/transcript/messages/user-message.tsx`, `packages/coding-agent/src/modes/interactive/messages.tsx`, `packages/coding-agent/src/modes/utils/ui-helpers.ts`, `packages/coding-agent/src/modes/controllers/selector-controller.ts`, and `packages/coding-agent/src/modes/settings.ts`.
 - **Checks:** `packages/coding-agent/test/agent-session-command-card.test.ts` and `packages/coding-agent/test/agent-session-queued-steer-delivery.test.ts`.
 
 ### Emacs-hosted resize behavior
 
 - **Decision:** Skip the transient alternate-screen resize borrow in direct Emacs terminal buffers.
 - **Why:** Emacs shows the borrow as a full-buffer swap and flicker. Its discrete resizes do not need the drag optimization.
-- **Key paths:** `packages/tui/src/terminal-capabilities.ts` and `packages/tui/src/tui.ts`.
-- **Checks:** `packages/tui/test/process-terminal-render.test.ts` and `packages/tui/test/resize-multiplexer-anchor.test.ts`.
+- **Key paths:** `packages/tui/src/driver/caps/identity.ts`, `packages/tui/src/driver/output/writer.ts`.
+- **Checks:** `packages/tui/test/driver-output/driver.test.ts`, `packages/tui/test/driver-output/resize-burst.test.ts`.
 
 ### Opt-in terminal directory reporting
 
@@ -207,25 +204,24 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** Keep the streaming write-tool preview at a constant height.
 - **Decision:** Wrapped collapsed-preview rows hang under the code column inside the reserved gutter width, so the row count stays the same.
 - **Why:** Stable preview geometry prevents the composer and transcript from moving during streamed arguments.
-- **Key path:** `packages/tui/src/tools/write.ts`.
-- **Checks:** `packages/tui/test/write-streaming-incremental-render.test.ts` and `packages/coding-agent/test/write-streaming-preview-expand.test.ts`.
+- **Key path:** `packages/coding-agent/src/ui/styles/tools/write.ts`.
+- **Checks:** `packages/coding-agent/test/ui/tools/write.test.ts`, `packages/coding-agent/test/write-streaming-preview-expand.test.ts`.
 
 ### Image identity keyed on content
 
-- **Decision:** Key terminal-graphics ids on the image bytes, not the placement site alone. Call sites embed `imageContentTag(image)` in the `imageKey` (assistant, tool, and bash images) or pass it as `contentTag` (composer attachment chips).
-- **Decision:** Keep `ImageBudget.acquireId(key, contentTag)`: a key names the placement site, and a changed tag supersedes the id so the new bytes transmit instead of the terminal redrawing the previous image.
-- **Decision:** Retire a superseded id like a demotion on the pass's own surface — cancel an unflushed transmit or queue `d=I` — and leave a copy resident on the other surface, plus its key, alone.
+- **Decision:** A placement key may reuse an image ID only while the bytes match. Changed bytes must receive a new ID and transmit again, even at the same placement.
+- **Decision:** Cancel a superseded image before transmission or queue its deletion on the affected screen. Keep the other screen’s copy and placement intact.
 - **Why:** A site whose bytes changed kept an id `shouldTransmit()` had already marked sent, so the terminal re-drew the earlier image forever. Upstream keys on the placement site and has no content tag.
-- **Key paths:** `packages/tui/src/components/image.ts`, `packages/tui/src/prompt/image-references.ts`, `packages/tui/src/chat/assistant-message.ts`, `packages/tui/src/chat/tool-execution.ts`, `packages/tui/src/chat/bash-execution.ts`, and `packages/tui/src/prompt/attachment-chips.ts`.
-- **Checks:** `packages/tui/test/image-budget.test.ts` (`supersedes a key's id when its content tag changes so the new bytes transmit`, `cancels a superseded id's transmit instead of purging it when the bytes never flushed`).
+- **Key paths:** `packages/tui/src/driver/images/store.ts`, `packages/coding-agent/src/ui/composer/attachments.ts`.
+- **Checks:** `packages/tui/test/driver-images/store.test.ts`, `packages/coding-agent/test/ui/composer/attachment-band.test.ts`.
 
-### Astra catalog
+### Codex client version floor
 
-- **Decision:** Keep GPT-6.3 Astra available in the offline catalog and model picker. Keep the Codex client version floor at `0.177.3`.
-- **Why:** An Astra profile must resolve before the provider refreshes its catalog.
-- **Key paths:** `packages/catalog/src/compat/rules/providers/openai-codex.kdl`, `packages/catalog/src/compat/rules/providers/openai.kdl`, and `packages/catalog/src/wire/codex.ts`.
+- **Decision:** Keep the Codex client version at least `0.177.3`. Upstream `v19.6.0` includes GPT-6.3 Astra in its offline catalog but still advertises client `0.172.0`.
+- **Why:** The client version affects which models Codex returns during discovery.
+- **Key path:** `packages/catalog/src/wire/codex.ts`. The provider rules and generated catalog match upstream.
 - **Check:** `omp models ls openai-codex --json --no-extensions` lists `gpt-6.3-astra`.
-- **Retire when:** The release catalog includes Astra and the client version meets the floor.
+- **Retire when:** The upstream client version meets the floor.
 
 ### Model profiles
 
@@ -256,12 +252,11 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 ### Per-call subagent model selection
 
 - **Decision:** Keep `model` on flat task calls, each batch item, eval `agent()`, and eval `workpool()`. Reject `model` on a batch container. Upstream's `guardBatchAgent` also rejects `agent` there.
-- **Decision:** Upstream's seance agent also reads `model`, as its source-model override. Keep `model` valid for every agent. `validateSeanceFields` in `packages/coding-agent/src/task/seance.ts` rejects only `sourceSession` on other agents.
+- **Decision:** Keep `model` valid for every agent. Upstream has removed the seance agent and its `sourceSession` handling.
 - **Decision:** A model array is an ordered preference. Explicit selectors take precedence over agent defaults and parent inheritance.
 - **Decision:** Inherit the live model route and effective thinking level when no explicit selector applies. Preserve agent-level effort precedence.
 - **Decision:** Explicit selectors must not remove OAuth account pools or cyber restrictions. Configured retry chains remain separate from selector preferences.
 - **Decision:** Upstream `v18.13.0` (#16640) added a loop that tries the remaining configured models before the parent. The fork's ordered loop in `resolveModelOverrideWithAuthFallback` already does this, so upstream's loop was dropped.
-- **Upstream as of `v18.13.2`:** Upstream (#17107) refuses seance-only fields on batch items also when the seance agent is hidden. Its `task-batch.test.ts` cases expect a refusal of `model`. The fork runs those cases with `sourceSession`, because `model` stays valid for every agent.
 - **Upstream as of `v18.14.1`:** Upstream added `taskFile` behind `task.file`. It does not change the fork's `model` field.
 - **Upstream as of `v18.15.0`:** Upstream (#12229) restored a per-call `model` behind an operator approval lock. The fork drops that lock completely: `task.perCallModel`, `task.perCallModelAllow`, `src/task/model-approval.ts`, `Settings.grantAuthority()`, derived overlays, exact-identity resolution, and the per-call revival fields. The fork keeps the generic `disableModelFallback` and `disableServerSideFallback` session options and the `Model:` lines in task approval details.
 - **Why:** Upstream commit `31876ff53e` removed per-call selectors. This fork keeps them for task-specific model choices.
@@ -275,7 +270,7 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** The task tool lists each level with the `auto` classifier's criterion, read from `packages/coding-agent/src/prompts/judge/auto-thinking.json`.
 - **Decision:** Caller effort wins over an explicit selector suffix, agent effort, and inherited parent effort.
 - **Key paths:** `packages/coding-agent/src/task/types.ts`, `packages/coding-agent/src/task/executor.ts`, `packages/coding-agent/src/prompts/tools/task.md`, and `docs/tools/task.md`.
-- **Checks:** `packages/coding-agent/test/task/task-schema.test.ts`, `packages/coding-agent/test/task/executor-pass-through.test.ts`, `packages/coding-agent/test/sdk-subagent-auth-inheritance.test.ts`, and `packages/tui/test/task-render.test.ts`.
+- **Checks:** `packages/coding-agent/test/task/task-schema.test.ts`, `packages/coding-agent/test/task/executor-pass-through.test.ts`, `packages/coding-agent/test/sdk-subagent-auth-inheritance.test.ts`, and `packages/coding-agent/test/ui/tools/task.test.ts`.
 
 ### Per-model compaction thresholds
 
@@ -311,24 +306,23 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** Keep `app.message.toggleQueue` (default `Alt+Q`, `Alt+Shift+Q`). It calls `CustomEditor.toggleQueuePrefix`, which adds a `->` header line or removes an existing `->` / `=>` prefix, and keeps the body cursor.
 - **Decision:** A prompt or keyword packet edit marks the open Vim Insert session untracked, as upstream's `applyHostEdit` does. The dot-repeat record then comes from the final-text diff.
 - **Why:** Editors such as omp-ade.el drive the composer through these packets instead of terminal keystrokes, and a command queued for the next yield must stay visible and reach the message body. Upstream has no packet intake, no leading-command editor API, and no recognition ranges.
-- **Key paths:** `packages/tui/src/prompt/composer.ts`, `packages/tui/src/prompt/queue-input.ts`, `packages/tui/src/prompt/custom-editor.ts`, `packages/coding-agent/src/modes/controllers/input-controller.ts`, `packages/coding-agent/src/modes/interactive-mode.ts`, `packages/coding-agent/src/modes/utils/ui-helpers.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/tui/src/components/editor.ts`, and `packages/tui/src/autocomplete.ts`.
-- **Checks:** `packages/coding-agent/test/startup-composer.test.ts`, `packages/tui/test/custom-editor.test.ts`, `packages/coding-agent/test/agent-session-queued-steer-delivery.test.ts`, `packages/coding-agent/test/input-controller-skill-queue.test.ts`, `packages/tui/test/editor.test.ts`, `packages/coding-agent/test/agent-session-prompt-abort-race.test.ts` (`joinActiveTurn queues the same expanded steer as steer()`), `packages/coding-agent/test/modes/composer-editor-handoff.test.ts`, `packages/coding-agent/test/modes/composer-send-packet.test.ts`, and `packages/coding-agent/test/spawn-command.test.ts` (`IDE fork request`).
+- **Key paths:** `packages/coding-agent/src/ui/composer/packets.ts`, `packages/coding-agent/src/ui/composer/composer.tsx`, `packages/coding-agent/src/modes/view-model/prompt/queue-input.ts`, `packages/coding-agent/src/modes/controllers/input-controller.ts`, `packages/coding-agent/src/modes/interactive-mode.ts`, `packages/coding-agent/src/modes/utils/ui-helpers.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/coding-agent/src/autocomplete/autocomplete.ts`.
+- **Checks:** `packages/coding-agent/test/startup-composer.test.ts`, `packages/coding-agent/test/ui/composer/packets.test.ts`, `packages/coding-agent/test/agent-session-queued-steer-delivery.test.ts`, `packages/coding-agent/test/input-controller-skill-queue.test.ts`, `packages/coding-agent/test/ui/composer/editor-corpus.test.ts`, `packages/coding-agent/test/agent-session-prompt-abort-race.test.ts` (`joinActiveTurn queues the same expanded steer as steer()`), `packages/coding-agent/test/modes/composer-editor-handoff.test.ts`, `packages/coding-agent/test/modes/composer-send-packet.test.ts`, and `packages/coding-agent/test/spawn-command.test.ts` (`IDE fork request`).
 
 ### OSC 133 prompt markers on submitted messages
 
 - **Decision:** Emit OSC 133 `A` before the first content row's one-column margin and `B` before its text. Close `C` and `D;0` after the last content row.
 - **Decision:** Leave padding outside the prompt zone. Empty messages and synthetic bodies emit no prompt markers.
 - **Why:** Ghostel navigation must find one input boundary per submitted message, not a separate prompt on each rendered row.
-- **Key path:** `packages/tui/src/chat/user-message.ts`.
+- **Key path:** `packages/coding-agent/src/ui/transcript/messages/user-message.tsx`.
 - **Checks:** `packages/coding-agent/test/modes/components/user-message-keywords.test.ts`.
 
-### Escape drops a hidden autocomplete popup
+### Ranged file mentions
 
-- **Decision:** When Escape runs the interrupt, first cancel an open autocomplete that has no visible row. Its pending refresh cannot show a popup after the interrupt. A single Escape still interrupts.
-- **Why:** An `@` list narrowed to no match stays open internally while its refresh is pending. Upstream's interrupt shortcut returned before the base editor dropped it, so a late popup appeared after Escape.
-- **Key paths:** `packages/tui/src/prompt/custom-editor.ts` and `packages/tui/src/components/editor.ts` (`cancelAutocomplete`).
-- **Check:** `packages/tui/test/custom-editor-keybindings.test.ts`.
-- **Retire when:** Upstream's interrupt path cancels hidden autocomplete state.
+- **Decision:** A literal filename wins over a `:line` or `:start-end` suffix. Only a missing literal path permits a range. Include only the requested text lines and preserve their source line numbers.
+- **Decision:** Reject ranges on directories, binary files, images, audio and video. A range must never attach the whole file or list directory contents.
+- **Key path:** `packages/coding-agent/src/utils/file-mentions.ts`.
+- **Checks:** `packages/coding-agent/test/file-mentions.test.ts` and `packages/coding-agent/test/agent-session-file-mentions.test.ts`.
 
 ### Cyber mode allowlist
 
@@ -344,7 +338,7 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Revival and retry checks:** `packages/coding-agent/test/task/parked-subagent-session-release.test.ts` and `packages/coding-agent/test/retry-fallback.test.ts`.
 - **Decision:** Apply installed membership checks to background overrides, fallback traversal, cache-warm replays, and dispatch. A retained callback re-checks protection before it dispatches, and a session that shares another session's protection stays constrained while its own indicator is off.
 - **Why:** Operators need to restrict cyber work to approved models. This allowlist does not bypass provider safety restrictions. Preserve the filtering, switch guard, `cyber` status-line segment, and lifecycle rules.
-- **Key paths:** `packages/coding-agent/src/config/cyber-mode.ts`, `packages/coding-agent/src/config/model-resolver.ts`, `packages/coding-agent/src/config/settings.ts`, `packages/coding-agent/src/config/model-roles.ts`, `packages/coding-agent/src/session/model-controls.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/coding-agent/src/session/turn-recovery.ts`, `packages/coding-agent/src/session/session-advisors.ts`, `packages/coding-agent/src/session/session-maintenance.ts`, `packages/coding-agent/src/eval/completion-bridge.ts`, `packages/coding-agent/src/tiny/online-candidates.ts`, `packages/coding-agent/src/judgment/index.ts`, `packages/coding-agent/src/mnemopi/backend.ts`, `packages/coding-agent/src/sdk.ts`, `packages/tui/src/status-line/segments.ts`, `packages/coding-agent/src/slash-commands/builtin-modes.ts`, and `docs/cyber-mode.md`.
+- **Key paths:** `packages/coding-agent/src/config/cyber-mode.ts`, `packages/coding-agent/src/config/model-resolver.ts`, `packages/coding-agent/src/config/settings.ts`, `packages/coding-agent/src/config/model-roles.ts`, `packages/coding-agent/src/session/model-controls.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/coding-agent/src/session/turn-recovery.ts`, `packages/coding-agent/src/session/session-advisors.ts`, `packages/coding-agent/src/session/session-maintenance.ts`, `packages/coding-agent/src/eval/completion-bridge.ts`, `packages/coding-agent/src/tiny/online-candidates.ts`, `packages/coding-agent/src/judgment/index.ts`, `packages/coding-agent/src/mnemopi/backend.ts`, `packages/coding-agent/src/sdk.ts`, `packages/coding-agent/src/ui/status/segments.ts`, `packages/coding-agent/src/slash-commands/builtin-modes.ts`, and `docs/cyber-mode.md`.
 - **Checks:** `packages/coding-agent/test/cyber-mode.test.ts`, `packages/coding-agent/test/cyber-mode-session.test.ts`, `packages/coding-agent/test/cyber-mode-shared-settings.test.ts`, `packages/coding-agent/test/cyber-switch-guard.test.ts`, `packages/coding-agent/test/agent-session-retry-fallback.test.ts`, `packages/coding-agent/test/eval/completion-bridge.test.ts`, `packages/coding-agent/test/online-tiny-candidates.test.ts`, `packages/coding-agent/test/judgment/index.test.ts`, `packages/coding-agent/test/compaction-cyber-candidates.test.ts`, `packages/coding-agent/test/compaction-cyber-dispatch.test.ts`, `packages/coding-agent/test/main-cyber-warnings.test.ts`, `packages/coding-agent/test/status-line-cyber.test.ts`, and `packages/coding-agent/test/slash-commands/cyber.test.ts`.
 - **Decision:** Skip the session model's `imageModel` and `webSearchModel` companions when the allowlist excludes them.
 - **Companion key paths and checks:** `packages/coding-agent/src/tools/image-gen.ts` and `packages/coding-agent/src/web/search/index.ts`, checked by `packages/coding-agent/test/tools/image-gen.test.ts` and `packages/coding-agent/test/web/search/default-chain.test.ts`.
@@ -363,7 +357,7 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** The switch wins over saved `task.agentModelOverrides` and frontmatter for `reviewer`, `plan-reviewer`, `impl-reviewer`, and any selector whose first role alias is `@reviewer`. Only a request `model` wins over the switch. A remapped reviewer retries through the `plan` chain.
 - **Decision:** Keep the live state per session in `ModelControls`, never in the shared `Settings`. Record it on `model_change.reviewPlan`. Restore order: transcript, then the parent's state, then `reviewUsesPlan`. Warn once per inactive stretch when the switch is on with no `plan` role at start, restore, or profile change.
 - **Why:** A review must keep working when the reviewer's provider has no usage left. Preserve the `review_plan` status-line segment and the lifecycle rules.
-- **Key paths:** `packages/coding-agent/src/config/model-resolver.ts`, `packages/coding-agent/src/session/retry-fallback-chains.ts`, `packages/coding-agent/src/session/model-controls.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/coding-agent/src/session/turn-recovery.ts`, `packages/coding-agent/src/task/executor.ts`, `packages/coding-agent/src/slash-commands/builtin-modes.ts`, `packages/tui/src/status-line/segments.ts`.
+- **Key paths:** `packages/coding-agent/src/config/model-resolver.ts`, `packages/coding-agent/src/session/retry-fallback-chains.ts`, `packages/coding-agent/src/session/model-controls.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/coding-agent/src/session/turn-recovery.ts`, `packages/coding-agent/src/task/executor.ts`, `packages/coding-agent/src/slash-commands/builtin-modes.ts`, `packages/coding-agent/src/ui/status/segments.ts`.
 - **Checks:** `packages/coding-agent/test/review-plan-switch.test.ts`, `packages/coding-agent/test/review-plan-switch-session.test.ts`, `packages/coding-agent/test/slash-commands/review-plan.test.ts`, `packages/coding-agent/test/status-line-review-plan.test.ts`.
 
 ### CLIProxyAPI catalog discovery
@@ -392,7 +386,7 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** Fail closed with `BackgroundUnavailable` when no application window is under the point or a macOS system surface (Window Server, Dock, Control Center, ...) is on top.
 - **Why:** Upstream posts all desktop-root pointer input through the global tap, which moves the user's cursor even when background delivery was requested.
 - **Retire when:** Upstream routes background desktop-root pointer input without the global tap.
-- **Key path:** `crates/pi-natives/src/desktop/macos/input.rs` (`desktop_background_target`, `background_window_pointer`, `pointer_origin`, `is_system_surface`).
+- **Key path:** `crates/natives/src/desktop/macos/input.rs` (`desktop_background_target`, `background_window_pointer`, `pointer_origin`, `is_system_surface`).
 - **Check:** `bun run test:rs` (`desktop_background_target_*` and `pointer_origin_uses_first_drag_point` in `input.rs`).
 
 ### Speckit-auto mode
@@ -410,8 +404,8 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** `/spawn` works while the mode is on. The run ignores a spawn turn: `isSpawnKickoff` finds the kickoff by its `/spawn` display text, and `isSpeckitUserTurn` excludes it. At the kickoff's `message_start`, idle or as a follow-up inside a phase run, the run keeps the phase reply for the judge and does not stop a running check. On reload, `isSpeckitSideTraffic` treats the kickoff like an advisor note. `handleSpawnCommand` holds `speckitSubmitInFlight` until it has sent the kickoff, so a speckit start cannot run first and close the spawn window. Before, `/spawn` refused with "Turn off speckit-auto mode first", because the judge read the spawn reply as the phase reply.
 - **Why:** The user wants an unattended spec-kit pipeline with the same status bar, Esc pause, and notifications as the other modes. An extension cannot reach the submit guard and the mode-exclusion seams. The judge decides because regex cues misread free text: an analyze reply that ended "Would you like me to suggest concrete fixes for the top 5 issues?" escaped the offer pattern, and the run held for a question before the CRITICAL count could start a remediation round.
 - **Retire when:** Upstream ships an equivalent spec-kit pipeline mode.
-- **Key paths:** `packages/coding-agent/src/modes/speckit-auto.ts` (`speckitPhaseLoad`), `packages/coding-agent/src/prompts/speckit-auto/`, `packages/coding-agent/src/modes/interactive-mode.ts` (speckit-auto fields, tick, restore, exclusion, startup default, `#applySpeckitPhaseLoad`), `packages/coding-agent/src/modes/controllers/input-controller.ts` (Esc pause, submit counter), `packages/coding-agent/src/modes/controllers/event-controller.ts` (notification suppression), `packages/coding-agent/src/modes/controllers/selector-controller.ts` and `extension-ui-controller.ts` (restore the run after a cancelled or failed session switch), `packages/coding-agent/src/slash-commands/builtin-modes.ts`, `packages/coding-agent/src/modes/settings.ts`, `packages/coding-agent/src/config/settings.ts` (`setProjectValue`), `packages/coding-agent/src/main.ts` (`startupBlocker`), `packages/tui/src/status-line/`.
-- **Checks:** `packages/coding-agent/test/speckit-auto.test.ts`, `packages/coding-agent/test/interactive-mode-speckit-auto.test.ts`, `packages/tui/test/status-line-speckit-auto.test.ts`, `packages/coding-agent/test/settings-manager.test.ts`, `packages/coding-agent/test/settings-reload-cwd.test.ts`, and `packages/coding-agent/test/extension-session-modes.test.ts` ("speckit-auto").
+- **Key paths:** `packages/coding-agent/src/modes/speckit-auto.ts` (`speckitPhaseLoad`), `packages/coding-agent/src/prompts/speckit-auto/`, `packages/coding-agent/src/modes/interactive-mode.ts` (speckit-auto fields, tick, restore, exclusion, startup default, `#applySpeckitPhaseLoad`), `packages/coding-agent/src/modes/controllers/input-controller.ts` (Esc pause, submit counter), `packages/coding-agent/src/modes/controllers/event-controller.ts` (notification suppression), `packages/coding-agent/src/modes/controllers/selector-controller.ts` and `extension-ui-controller.ts` (restore the run after a cancelled or failed session switch), `packages/coding-agent/src/slash-commands/builtin-modes.ts`, `packages/coding-agent/src/modes/settings.ts`, `packages/coding-agent/src/config/settings.ts` (`setProjectValue`), `packages/coding-agent/src/main.ts` (`startupBlocker`), `packages/coding-agent/src/ui/status/`.
+- **Checks:** `packages/coding-agent/test/speckit-auto.test.ts`, `packages/coding-agent/test/interactive-mode-speckit-auto.test.ts`, `packages/coding-agent/test/status-line-speckit-auto.test.ts`, `packages/coding-agent/test/settings-manager.test.ts`, `packages/coding-agent/test/settings-reload-cwd.test.ts`, and `packages/coding-agent/test/extension-session-modes.test.ts` ("speckit-auto").
 
 ### Working state during background-job waits
 
@@ -434,7 +428,7 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Upstream as of `v18.13.2`:** Upstream records OAuth provenance for each resolved key (`createOAuthProvenance`). The fork's object-form `resolveKey(keyOptions)` keeps `withinTurn` and also records the key. The refresh step passes `rejectedAccessToken` with `withinTurn: true`.
 - **Upstream as of `v18.14.1`:** Upstream added `prefetchUsage`, provider-scoped usage reads, and an OAuth usage policy. They are read-only and keep the fork's routing modes. Account priority now ranks before a missing usage report (`1d164c6c99`). The fork's `strict` and `waitForSibling` both reach `rotation.ts`.
 - **Decision:** A caller that tries another model when one has no key passes `{ skipMissing: true }`: `resolveModelOverrideWithAuthFallback`, the SDK `modelPatternAuthFallback` check, and the job-widget model pick. A strict, disabled, or restricted account then moves the pick to the next candidate instead of failing it. The `streamSimple` resolver path keeps a thrown `MissingApiKeyError` as is, like `withAuth`, and wraps only other errors in `ConfigurationError`.
-- **Checks:** `packages/ai/test/auth-storage-routing-modes.test.ts`, `packages/ai/test/auth-gateway-account-routing.test.ts`, `packages/ai/test/auth-gateway-within-turn.test.ts`, `packages/ai/test/auth-storage-session-restriction.test.ts`, `packages/ai/test/stream-auth-retry.test.ts`, `packages/agent/test/agent.test.ts`, `packages/coding-agent/test/credential-pin.test.ts`, `packages/coding-agent/test/sdk-subagent-auth-inheritance.test.ts`, `packages/coding-agent/test/issue-985-subagent-auth-fallback.test.ts`, `packages/coding-agent/test/sdk-credential-disabled-bridge.test.ts`, `packages/coding-agent/test/agent-session-retry-cap.test.ts`, `packages/coding-agent/test/advisor-toggle.test.ts`, and `packages/coding-agent/test/usage-cli.test.ts`.
+- **Checks:** `packages/ai/test/auth-storage-routing-modes.test.ts`, `packages/ai/test/auth-gateway-account-routing.test.ts`, `packages/ai/test/auth-gateway-within-turn.test.ts`, `packages/ai/test/auth-storage-session-restriction.test.ts`, `packages/ai/test/stream-auth-retry.test.ts`, `packages/agent/test/agent.test.ts`, `packages/coding-agent/test/credential-pin.test.ts`, `packages/coding-agent/test/sdk-subagent-auth-inheritance.test.ts`, `packages/coding-agent/test/model-resolver.test.ts`, `packages/coding-agent/test/sdk-credential-disabled-bridge.test.ts`, `packages/coding-agent/test/agent-session-retry-cap.test.ts`, `packages/coding-agent/test/advisor-toggle.test.ts`, and `packages/coding-agent/test/usage-cli.test.ts`.
 - **Known gap:** `packages/coding-agent/src/extensibility/skill-descriptions.ts`, `packages/coding-agent/src/eval/completion-bridge.ts`, and `packages/coding-agent/src/session/session-advisors.ts` send real requests with a key from `ModelRegistry.getApiKey`, which is a key check. Their requests therefore never move routing state. In `smart` without a session ID, they stay on one account until another request moves the turn. Follow-up: move them to `getApiKeyWithCredentialForProvider`.
 - **Retire when:** Upstream ships equivalent per-provider routing and stays modes.
 
@@ -443,12 +437,12 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** Keep `/loop every <duration>` (same duration grammar as the time limit). A run starts one interval after the previous run started. A due run waits for an idle session and then starts once. The wait re-checks the wall clock every second, so a run starts on time after a system sleep. While the loop waits, the status line shows `every 15m next HH:MM`.
 - **Decision:** `every +<duration>` arms the first run one interval after the `/loop` command instead of running the prompt at once (`ParsedLoopArgs.later`). It needs a prompt, inline or kept from the running loop.
 - **Decision:** `/loop` with arguments while loop mode is on replaces the limit, interval, and condition, and keeps the prompt unless a new one is given. Only a bare `/loop` turns loop mode off. A loop run keeps the draft text and attachments in the input box (`preserveDraft`).
-- **Decision:** A loop prompt changes only through the first prompt after the loop turns on, `/loop … <prompt>`, or `/guided-loop`. A later typed prompt (or `/skill:`) runs once and keeps the loop prompt. Esc (`pauseLoop`) keeps the prompt. A typed prompt does not resume the loop, and `/loop` with arguments does. Upstream (as of `v18.15.0`) makes every idle prompt the new loop prompt, and Esc drops it. With `every` waits, that rule made the loop repeat a side question.
+- **Decision:** Only the first prompt after enabling a loop, `/loop … <prompt>`, or `/guided-loop` sets its prompt. A later typed prompt or `/skill:` runs once. Esc pauses without dropping the prompt; only `/loop` with arguments resumes it.
 - **Decision:** Adopting another session id (`AgentSession.registerSessionChangeCallback`) turns loop mode off, so a cancelled switch keeps the loop. A reset loop sets `#loopResetting` around its own `handleClearCommand`, so it keeps running. When the reset keeps the session id (a hook cancelled it), the loop pauses and sends nothing. `#isAutoSubmitBlocked` also waits for `session.isSessionTransitioning`, so no automatic run starts while a switch is pending.
-- **Decision:** Upstream `v18.13.2` moved loop start into the shared `#enableLoopMode`, which the extension API also uses. The fork's version takes the interval, keeps the prompt of a running loop, and shows `Loop updated.` on a replace.
+- **Upstream as of `v19.6.0`:** An active `/loop <prompt>` replaces the prompt and bare `/loop` turns it off. Keep interval scheduling, limit and condition changes without a new prompt, draft preservation and the fork's pause and resume rules. The extension API and slash command still share `#enableLoopMode`.
 - **Why:** The user wants a prompt to run on a fixed schedule (for example, to check CI every 15 minutes) without cron tools, and wants to change a running loop without stopping it.
-- **Key paths:** `packages/coding-agent/src/modes/loop-limit.ts` (`takeLoopInterval`, `takeDuration`), `packages/coding-agent/src/modes/interactive-mode.ts` (`#scheduleLoopAutoSubmit`, `#runnableLoopPrompt`, `#armLoopDueTimer`, `handleLoopCommand`, `pauseLoop`, the session-change callback in the constructor), `packages/coding-agent/src/modes/controllers/input-controller.ts` (typed-prompt capture), `packages/coding-agent/src/slash-commands/builtin-modes.ts`, `packages/tui/src/status-line/` (`formatLoopInterval`).
-- **Checks:** `packages/coding-agent/test/loop-limit.test.ts` ("every clause"), `packages/coding-agent/test/interactive-mode-loop.test.ts` ("every interval"), `packages/coding-agent/test/input-controller-loop.test.ts`, `packages/coding-agent/test/guided-loop.test.ts`, and `packages/tui/test/status-line-loop.test.ts`.
+- **Key paths:** `packages/coding-agent/src/modes/loop-limit.ts` (`takeLoopInterval`, `takeDuration`), `packages/coding-agent/src/modes/interactive-mode.ts` (`#scheduleLoopAutoSubmit`, `#runnableLoopPrompt`, `#armLoopDueTimer`, `handleLoopCommand`, `pauseLoop`, the session-change callback in the constructor), `packages/coding-agent/src/modes/controllers/input-controller.ts` (typed-prompt capture), `packages/coding-agent/src/slash-commands/builtin-modes.ts`, `packages/coding-agent/src/ui/status/` (`formatLoopInterval`).
+- **Checks:** `packages/coding-agent/test/loop-limit.test.ts` ("every clause"), `packages/coding-agent/test/interactive-mode-loop.test.ts` ("every interval"), `packages/coding-agent/test/input-controller-loop.test.ts`, `packages/coding-agent/test/guided-loop.test.ts`, and `packages/coding-agent/test/status-line-loop.test.ts`.
 - **Retire when:** Upstream ships a fixed-interval loop or a cron-style schedule for prompts.
 
 ### /guided-loop
@@ -483,7 +477,7 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 
 ### Fork start reminder
 
-- **Decision:** A `--fork` start (the shared entry of `/fork spawn`, the IDE `fork-spawn` action, `/fork pane|window|tab`, the Tern pane fork, `/spawn` fork modes, and manual `omp --fork`) records a non-context `fork-start` custom entry with `{sessionId, unfinished, sharedCwd}`. `unfinished` is judged on the copied branch before tail repair. The first model-bound prompt in `AgentSession.#promptWithMessage` adds one hidden `fork-start-reminder` custom message directly before the request, after startup recovery. Its `details.markerId` names the marker, and stored entries decide whether it was sent, so resume and compaction never repeat it. `#moveOffSessionFile` copies a pending marker to the new session id. The TUI shows an advisor-style `Fork reminder` card (`createReminderCard` in `packages/tui/src/chat/advisor-message.ts`) only for the reminder that names the branch's newest marker: a header with the facts, and the reminder text on Ctrl+O. `fork.startReminder` (default on) controls new markers.
+- **Decision:** A `--fork` start (the shared entry of `/fork spawn`, the IDE `fork-spawn` action, `/fork pane|window|tab`, the Tern pane fork, `/spawn` fork modes, and manual `omp --fork`) records a non-context `fork-start` custom entry with `{sessionId, unfinished, sharedCwd}`. `unfinished` is judged on the copied branch before tail repair. The first model-bound prompt in `AgentSession.#promptWithMessage` adds one hidden `fork-start-reminder` custom message directly before the request, after startup recovery. Its `details.markerId` names the marker, and stored entries decide whether it was sent, so resume and compaction never repeat it. `#moveOffSessionFile` copies a pending marker to the new session id. The TUI shows an advisor-style `Fork reminder` card (`createReminderCard` in `packages/coding-agent/src/ui/transcript/messages/advisor-message.tsx`) only for the reminder that names the branch's newest marker: a header with the facts, and the reminder text on Ctrl+O. `fork.startReminder` (default on) controls new markers.
 - **Why:** The user forks a running session from the IDE and types a new request. Without the note, the fork's model resumes the copied unfinished task.
 - **Key paths:** `packages/coding-agent/src/session/fork-start-reminder.ts`, `packages/coding-agent/src/prompts/system/fork-start-reminder.md`, `packages/coding-agent/src/session/session-manager.ts` (`forkFrom` `startReminder`, `#moveOffSessionFile`), `packages/coding-agent/src/session/exit-diagnostics.ts` (`hasUnfinishedTail`), `packages/coding-agent/src/main.ts` (`createSessionManager`), `packages/coding-agent/src/session/agent-session.ts` (`#promptWithMessage`), `packages/coding-agent/src/modes/utils/ui-helpers.ts`, `packages/coding-agent/src/tools/settings.ts` (`cfgForkStartReminder`).
 - **Checks:** `packages/coding-agent/test/session/fork-start-reminder.test.ts`, `packages/coding-agent/test/session/session-manager-fork.test.ts`, `packages/coding-agent/test/agent-session-fork-start-reminder.test.ts`, `packages/coding-agent/test/main-fork-start-reminder.test.ts`, `packages/coding-agent/test/modes/utils/render-initial-messages.test.ts`, and `packages/coding-agent/test/fork-start-reminder-notice-live.test.ts`.
@@ -491,32 +485,13 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 
 ### Expand key in job views
 
-- **Decision:** `app.tools.expand` switches the `/jobs` report between cut and full commands, and the jobs sheet between upstream's bounded command preview (4 lines natively, 12 lines with shortened paths in the text fallback) and the full command. The full command has no height bound, so the sheet forwards PgUp/PgDn to the scroller around its detail pane, as `ReportPanel` does for its body. Both views read `toolOutputExpanded`, so one key and one state drive the transcript and the job views. `/jobs full` sets the state on. The report rebuilds on each change, so a toggle can move it between the dock and the full-screen page. Overlay views (full-screen report, native report sheet, jobs sheet) handle the key themselves, because the global listener stops under overlays. The hidden-tool-activity refusal is skipped while a job view is open.
+- **Decision:** `app.tools.expand` toggles the full command in the `/jobs` report and jobs sheet. The sheet previews six command lines and shows up to twelve rows in the job list. The text report switches between the short label and the wrapped command with shortened paths. Both use `toolOutputExpanded`, which `/jobs full` turns on. Expansion works even with hidden tool activity and while an overlay owns input. Rebuild the report on toggle so a longer report can move from the dock to a full page.
 - **Upstream as of `v18.14.1`:** Upstream's jobs sheet holds an evicted job in view. The fork's sheet sources keep `expanded` and `toggleExpanded` next to it.
 - **Upstream as of `v18.15.0`:** Upstream leads job views with the call's purpose and a model-written caption. The expand key changes only the command block. Captions are requested by `/jobs full`, as upstream does, and not by the expand key.
 - **Why:** The user wants to read a long background-job command from the report without closing it and typing `/jobs full`.
-- **Key paths:** `packages/tui/src/overlays/report-panel.ts` (`expand` option), `packages/tui/src/overlays/jobs-panel.ts` (`JobsSheetSource.expanded`/`toggleExpanded`), `packages/coding-agent/src/modes/controllers/command-controller.ts` (`#showJobsReport`, `refreshJobsReport`), `packages/coding-agent/src/modes/controllers/input-controller.ts` (`setToolsExpanded`, `toggleToolOutputExpansion`), `packages/coding-agent/src/modes/interactive-mode.ts` (`jobsViewOpen`, `showJobsSheet`).
-- **Checks:** `packages/coding-agent/test/modes/controllers/jobs-command.test.ts` ("/jobs expand toggle"), `packages/coding-agent/test/modes/controllers/input-controller-tool-expansion.test.ts`, `packages/tui/test/report-panel.test.ts`, and `packages/tui/test/jobs-panel.test.ts`.
+- **Key paths:** `packages/coding-agent/src/ui/overlays/panels/report-panel.tsx`, `packages/coding-agent/src/ui/overlays/pickers/jobs-panel.tsx`, `packages/coding-agent/src/modes/controllers/command-controller.ts`, `packages/coding-agent/src/modes/controllers/input-controller.ts`, `packages/coding-agent/src/modes/interactive-mode.ts`.
+- **Checks:** `packages/coding-agent/test/modes/controllers/jobs-command.test.ts`, `packages/coding-agent/test/modes/controllers/jobs-report.test.ts`, `packages/coding-agent/test/modes/controllers/input-controller-tool-expansion.test.ts`, `packages/coding-agent/test/ui/overlays/panels/report-panel.test.tsx`, `packages/coding-agent/test/ui/overlays/pickers/jobs-panel.test.tsx`.
 - **Retire when:** Upstream ships a way to expand job commands in its job views.
-
-### Background job reap before each shell command
-
-- **Decision:** Reap completed background jobs inside a shell call. Keep their exit status for `wait`.
-- **Upstream as of `v18.13.2`:** Upstream reaps finished jobs of a persistent shell between calls (`poll_preserving_completed`). It does not reap inside one call, so the fork keeps its per-command reap next to upstream's idle reap.
-- **Upstream as of `v18.14.1`:** Upstream's idle reaper needs the session lock, so it still does not reap inside one call. The fork keeps its per-command reap.
-- **Why:** Inside one bash tool call, a finished `cmd &` child stayed a zombie. `kill -0` succeeds for a zombie, so a `while kill -0 $pid` watcher loop never ended.
-- **Upstream as of `v19.5.1`:** `omp-shell` replaces `brush-core`. The persistent shell test checks both reaping and the original wait status.
-- **Check:** `bun run test:rs` (`finished_background_child_is_reaped_but_keeps_wait_status` in `crates/shell/src/shell/tests/session.rs`).
-- **Retire when:** Upstream reaps finished background jobs inside one shell call.
-
-### Linked-worktree git exclude in the walker
-
-- **Decision:** In a linked worktree or a submodule, the walker reads `info/exclude` from the repository that the `.git` file points to. It follows `gitdir:` and `commondir`, as git does.
-- **Why:** Before, `glob`, `grep`, `fuzzyFind`, and `listWorkspace` ignored the main checkout's `info/exclude` in each linked worktree.
-- **Upstream as of `v18.14.1`:** Upstream split the walker into modules and dropped the `ignore` crate from `pi-natives`. The fork carries the fix in the new `ignore.rs` (`open_exclude`, `open_git_pointer`, `load_ancestor_exclude`).
-- **Upstream as of `v19.5.1`:** The walker now lives in `crates/xfs`. Upstream also tests linked worktrees and submodules.
-- **Check:** `bun run test:rs` (`linked_worktree_uses_main_repo_exclude` in `crates/xfs/src/walk/tests.rs`).
-- **Retire when:** Upstream's walker reads the common repository's `info/exclude` for linked worktrees.
 
 ### Master mode
 
@@ -525,11 +500,11 @@ The installed rsync prints a 12-character item code instead of 11. The same mism
 - **Decision:** A pure guard (`masterRefusal`) in `AgentSession.#beforeToolCall` refuses file-change tools, foreground `bash`, named `bash` services, `wait`, and every tool off the allowlist. `TaskTool` refuses a foreground `task` call.
 - **Decision:** Background `bash` stays allowed, so it can change files. "Give every change to a subagent" is a prompt rule only. Never describe the mode as forced delegation.
 - **Decision:** `hasWaitTool` (`tools/wait.ts`) is false while the mode is on, so the `bash` and `task` descriptions and the background-job notice (`bash-promoted.md`) do not tell the master to call `wait`. A toggle that does not change the tool set calls `refreshBaseSystemPrompt`, so the descriptions follow the mode.
-- **Decision:** The mode excludes vibe and plan modes and takes precedence over speckit-auto mode: entering turns speckit-auto off with a warning, and while master is on neither a saved speckit-auto state nor `speckitAuto.defaultOnStartup` turns it on. It works with goal and loop. It persists as the `master-mode` session entry. A session switch to a branch with no entry (`/new`, `/clear`, `/delete`, a session that never used the mode) keeps the mode on and saves the entry there, like speckit-auto across `/new`. The mode is not carried into a target that restores plan, vibe, or implementation review mode.
+- **Decision:** The mode excludes vibe, plan and precise modes and takes precedence over speckit-auto mode: entering turns speckit-auto off with a warning, and while master is on neither a saved speckit-auto state nor `speckitAuto.defaultOnStartup` turns it on. It works with goal and loop. It persists as the `master-mode` session entry. A session switch to a branch with no entry (`/new`, `/clear`, `/delete`, a session that never used the mode) keeps the mode on and saves the entry there, like speckit-auto across `/new`. The mode is not carried into a target that restores plan, vibe, precise or implementation review mode.
 - **Decision:** While the mode is on, the terminal title brand is `π◆` instead of `π` (for example `π◆ > label`), so omp-ade.el can mark a master session. The native-rendering title and an extension title stay unchanged. See `setTerminalTitleMaster` in `packages/coding-agent/src/utils/title-generator.ts`, checked by `packages/coding-agent/test/terminal-title-state.test.ts`.
 - **Why:** The main session must stay free to talk to the user while subagents and jobs run.
-- **Key paths:** `packages/coding-agent/src/session/master-mode.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/coding-agent/src/task/index.ts`, `packages/coding-agent/src/modes/interactive-mode.ts`, `packages/coding-agent/src/prompts/system/master-mode-active.md`, `packages/coding-agent/src/cli/args.ts`, `packages/tui/src/status-line/segments.ts`, and `docs/master-mode.md`.
-- **Checks:** `packages/coding-agent/test/master-mode-guard.test.ts`, `packages/coding-agent/test/task/master-task-refusal.test.ts`, `packages/coding-agent/test/interactive-mode-master.test.ts`, `packages/coding-agent/test/cli-master-flag.test.ts`, and `packages/tui/test/status-line-master.test.ts`.
+- **Key paths:** `packages/coding-agent/src/session/master-mode.ts`, `packages/coding-agent/src/session/agent-session.ts`, `packages/coding-agent/src/task/index.ts`, `packages/coding-agent/src/modes/interactive-mode.ts`, `packages/coding-agent/src/prompts/system/master-mode-active.md`, `packages/coding-agent/src/cli/args.ts`, `packages/coding-agent/src/ui/status/segments.ts`, and `docs/master-mode.md`.
+- **Checks:** `packages/coding-agent/test/master-mode-guard.test.ts`, `packages/coding-agent/test/task/master-task-refusal.test.ts`, `packages/coding-agent/test/interactive-mode-master.test.ts`, `packages/coding-agent/test/extension-session-modes.test.ts`, `packages/coding-agent/test/cli-master-flag.test.ts`, and `packages/coding-agent/test/status-line-master.test.ts`.
 - **Retire when:** Upstream provides an equal non-waiting orchestrator mode.
 
 ### Session inbox

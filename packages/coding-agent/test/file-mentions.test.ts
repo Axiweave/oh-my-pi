@@ -351,7 +351,7 @@ describe("generateFileMentionMessages range boundaries", () => {
 		}
 	});
 
-	test("never converts directory, image, video, or binary ranges into source text", async () => {
+	test("never converts directory, image, audio, video, or binary ranges into source text", async () => {
 		const cwd = await createTempDir();
 		await fs.mkdir(path.join(cwd, "directory"));
 		await Bun.write(path.join(cwd, "directory", "private.txt"), "do not list");
@@ -362,10 +362,11 @@ describe("generateFileMentionMessages range boundaries", () => {
 				"base64",
 			),
 		);
+		await Bun.write(path.join(cwd, "audio.mp3"), "do not decode");
 		await Bun.write(path.join(cwd, "video.mp4"), "do not decode");
 		await Bun.write(path.join(cwd, "binary"), new Uint8Array([0, 1, 2, 3]));
 		const messages = await generateFileMentionMessages(
-			["directory:1", "image.png:1", "video.mp4:1", "binary:1"],
+			["directory:1", "image.png:1", "audio.mp3:1", "video.mp4:1", "binary:1"],
 			cwd,
 		);
 		const files = messages.flatMap(message => (message.role === "fileMention" ? message.files : []));

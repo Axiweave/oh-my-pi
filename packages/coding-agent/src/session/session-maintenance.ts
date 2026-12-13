@@ -116,6 +116,7 @@ import {
 	findCompactMode,
 	formatShakeSummary,
 	type HandoffGenerationOptions,
+	type IdleCompactionGateDecision,
 	isCompactionMethodUsable,
 	type PendingColdCompaction,
 	rankShakeRegionsWithSpotlight,
@@ -410,6 +411,12 @@ const PRUNE_CACHE_WARM_SUFFIX_TOKENS = 8_000;
  */
 const PRUNE_IDLE_FLUSH_MS = 90 * 60_000;
 
+/** How long a cold-resume submission waits for an in-flight Spotlight access probe before deciding without it. */
+const SPOTLIGHT_PROBE_WAIT_MS = 2_000;
+
+/** How long after a Spotlight access probe the next may be sent; a settled verdict needs none. */
+const SPOTLIGHT_PROBE_RETRY_MS = 60_000;
+
 /** Share of the room under the compaction trigger a snapcompact archive may fill; the rest is left for new turns. */
 const SNAPCOMPACT_ARCHIVE_SHARE = 0.5;
 
@@ -674,6 +681,8 @@ export interface SessionMaintenanceHost {
 	getPromptCacheStatus(nowMs?: number): PromptCacheStatus | undefined;
 	/** Whether Spotlight compaction has policy permission, Stencil auth, and no active denial. */
 	isSpotlightCompactionAvailable(): boolean;
+	/** Whether Spotlight is known to serve the session's Stencil account; probes it in the background while unknown. */
+	offersSpotlightCompaction(): boolean;
 	shake(mode: ShakeMode, options?: SessionShakeOptions): Promise<ShakeResult>;
 	dropImages(): Promise<{ removed: number; tokensFreed: number }>;
 	generateHandoffDocument(
@@ -859,6 +868,8 @@ export class SessionMaintenance {
 	#experimentalNotesReminderBoundaryId: string | undefined;
 	/** The {@link probeSpotlightAccess} request in flight. */
 	#spotlightProbe: Promise<void> | undefined;
+	/** When {@link probeSpotlightAccess} may ask again after a probe that left the account's access unknown. */
+	#spotlightProbeRetryAt = 0;
 	/** Each archive's no-reasoning view, rendered (or failed closed) once per compaction entry. */
 	readonly #withoutThinkingViews = new WeakMap<CompactionEntry, Promise<snapcompact.ArchiveView>>();
 	/** Each archive's text view for readers of text in place of frames, keyed by reader, model and text budget
@@ -922,6 +933,16 @@ export class SessionMaintenance {
 
 	get #tokenizer() {
 		return this.#host.agent.tokenizer;
+	}
+
+	/**
+	 * First entry the active model reads past the compaction it reads (see `buildSessionContext`), or
+	 * undefined when it reads the whole branch. Pruning, shake and smolscan skip entries before it: they
+	 * are summarized away, so rewriting them only churns persisted history. A model that cannot replay a
+	 * newer native compaction reads the raw history behind it, so that history stays in reach.
+	 */
+	#readBoundaryId(entries: readonly SessionEntry[]): string | undefined {
+		return getReadableCompactionEntry(entries, this.#model)?.firstKeptEntryId;
 	}
 
 	/** Frame budget, blob resolution and reading model that rebuild a branch's context as the live session sends it. */
@@ -1070,7 +1091,7 @@ export class SessionMaintenance {
 
 	async #pruneToolOutputs(): Promise<{ prunedCount: number; tokensSaved: number } | undefined> {
 		const branchEntries = this.#host.sessionManager.getBranchView();
-		const keepBoundaryId = getLatestCompactionEntry(branchEntries)?.firstKeptEntryId;
+		const keepBoundaryId = this.#readBoundaryId(branchEntries);
 		const model = this.#host.model();
 		const result = pruneToolOutputs(
 			branchEntries,
@@ -1112,7 +1133,7 @@ export class SessionMaintenance {
 		const { supersedeReads, dropUseless } = this.#compactionSettings;
 		if (!supersedeReads && !dropUseless) return undefined;
 		const branchEntries = this.#host.sessionManager.getBranchView();
-		const keepBoundaryId = getLatestCompactionEntry(branchEntries)?.firstKeptEntryId;
+		const keepBoundaryId = this.#readBoundaryId(branchEntries);
 		const model = this.#host.model();
 		const result = pruneSupersededToolResults(
 			branchEntries,
@@ -1246,7 +1267,6 @@ export class SessionMaintenance {
 		};
 		assertCurrent();
 		const branchEntries = manager.getModelBranch();
-		const latestCompaction = getLatestCompactionEntry(branchEntries);
 		const savings: [entryIndex: number, tokens: number][] = [];
 		if (mode === "images") {
 			const delta: ShakeDelta = { ops: [], at: Date.now() };
@@ -1335,11 +1355,7 @@ export class SessionMaintenance {
 		const wire = this.#thinkingWire();
 		const config = this.#withPlanProtection<ShakeConfig>({
 			...(opts.config ?? AGGRESSIVE_SHAKE_CONFIG),
-			// Skip entries summarized away by the latest compaction — shaking them
-			// only churns persisted history with no prompt/cache effect. The cut is
-			// unconditional on the wire (see `buildSessionContext`), so a compaction
-			// the active model cannot replay still hides its prefix from the prompt.
-			keepBoundaryId: latestCompaction?.firstKeptEntryId,
+			keepBoundaryId: this.#readBoundaryId(branchEntries),
 			// A natively replayed turn measures 0 and keeps its thinking, as `/shake thinking` keeps it.
 			thinkingSavings: message => this.#thinkingSavings(message, wire) ?? 0,
 		});
@@ -1485,15 +1501,23 @@ export class SessionMaintenance {
 
 	/**
 	 * Settles, in the background and at most once at a time, whether Spotlight serves the session's Stencil account
-	 * ({@link SpotlightClient.probeAccess}). Called by `/compact` while that is unknown.
+	 * ({@link SpotlightClient.probeAccess}). Called by `/compact` completion and the cold-resume preview while that is
+	 * unknown; a probe that could not settle it (unreachable endpoint) is not repeated for
+	 * {@link SPOTLIGHT_PROBE_RETRY_MS}.
 	 */
 	probeSpotlightAccess(): void {
-		if (this.#spotlightProbe) return;
+		if (this.#spotlightProbe || Date.now() < this.#spotlightProbeRetryAt) return;
 		const client = this.#spotlightClient();
 		this.#spotlightProbe = client.probeAccess().finally(() => {
 			client.close();
 			this.#spotlightProbe = undefined;
+			this.#spotlightProbeRetryAt = Date.now() + SPOTLIGHT_PROBE_RETRY_MS;
 		});
+	}
+
+	/** The {@link probeSpotlightAccess} request in flight, if any; settles once the account's access is known. */
+	get spotlightAccessProbe(): Promise<void> | undefined {
+		return this.#spotlightProbe;
 	}
 
 	/** Provider replay state for {@link #thinkingSavings}, read once per shake pass. */
@@ -1539,23 +1563,6 @@ export class SessionMaintenance {
 
 	#availability(): CompactionAvailabilityContext {
 		return { spotlightAvailable: this.#isSpotlightAvailable() };
-	}
-
-	/** Persist and surface a display-only transcript marker for a completed idle compaction. */
-	async #appendIdleCompactionMarker(info: IdleCompactionMarkerInfo): Promise<void> {
-		const timestamp = Date.now();
-		const message = createCompactionMarker(info, new Date(timestamp).toISOString());
-		this.#host.sessionManager.appendCustomMessageEntry(
-			message.customType,
-			message.content,
-			true,
-			info,
-			"agent",
-			timestamp,
-			true,
-		);
-		this.#host.agent.appendMessage(message);
-		await this.#host.emitSessionEvent({ type: "message_start", message }, { detachExtensions: true });
 	}
 
 	/**
@@ -1842,7 +1849,6 @@ export class SessionMaintenance {
 
 			if (selectedMethod === "spotlight" || selectedMethod === "shake") {
 				const pathEntries = snapshot?.entries ?? manager.getModelBranch();
-				const latestCompaction = getLatestCompactionEntry(pathEntries);
 				const beforeTokens = this.#projectCurrentBranchContextTokens();
 				const targetTokens = compactionSettings.spotlightTargetTokens ?? DEFAULT_SPOTLIGHT_COMPACT_TARGET_TOKENS;
 				const result =
@@ -1880,7 +1886,7 @@ export class SessionMaintenance {
 				}
 				const compactionResult: CompactionResult = {
 					summary: formatShakeSummary(result),
-					firstKeptEntryId: latestCompaction?.firstKeptEntryId ?? pathEntries[0]?.id ?? "",
+					firstKeptEntryId: this.#readBoundaryId(pathEntries) ?? pathEntries[0]?.id ?? "",
 					tokensBefore: beforeTokens,
 					details: {
 						method: selectedMethod,
@@ -3385,6 +3391,7 @@ export class SessionMaintenance {
 		fromExtension: boolean;
 		preserveData: Record<string, unknown> | undefined;
 		method: CompactionMethod | undefined;
+		idle?: CompactionEntry["idle"];
 		codexCompaction: CodexCompactionContext | undefined;
 		providerReplayThroughEntryId?: string;
 		advisorResetReason: string;
@@ -3404,6 +3411,7 @@ export class SessionMaintenance {
 				fromExtension: args.fromExtension,
 				preserveData: args.preserveData,
 				method: args.method,
+				idle: args.idle,
 				providerReplayThroughEntryId: args.providerReplayThroughEntryId,
 				tokensAfter:
 					isRecord(args.details) && args.details.kind === "experimental-context-rollover"
@@ -3647,6 +3655,40 @@ export class SessionMaintenance {
 		return true;
 	}
 
+	/**
+	 * The cold-resume idle gate for a user submission on `model`, shared by the composer preview
+	 * ({@link getPendingColdCompaction}) and the pre-prompt run so both decide alike. Passes the
+	 * model's own compaction trigger when its threshold pass would compact this context, so a
+	 * switched submission runs the prefix-free methods first even below the idle threshold.
+	 */
+	#evaluateColdResume(
+		model: Model,
+		contextWindow: number,
+		settings: CompactionSettings,
+		modelSwitched: boolean,
+	): IdleCompactionGateDecision {
+		const storedTokens = this.#estimateStoredContextTokens();
+		const contextTokens = Math.max(storedTokens, this.#host.getContextUsage({ contextWindow })?.tokens ?? 0);
+		return evaluateIdleCompactionGate({
+			mode: "cold-resume",
+			model,
+			settings,
+			contextTokens,
+			// Only an account Spotlight is known to serve: a login alone would show (and start) an Auto-spotlight
+			// that a refused account then abandons for the next method. No probe when the order has no Spotlight.
+			spotlightAvailable:
+				resolveCompactionMethodOrder(settings.idleMethodOrder).includes("spotlight") &&
+				this.#host.offersSpotlightCompaction(),
+			isUserTurn: true,
+			modelSwitched,
+			...(shouldCompact(contextTokens, contextWindow, settings)
+				? { compactionTriggerTokens: resolveThresholdTokens(contextWindow, settings) }
+				: {}),
+			promptCacheStatus: this.#host.getPromptCacheStatus(),
+			lastAssistantTimestamp: this.#host.findLastAssistantMessage()?.timestamp,
+		});
+	}
+
 	/** Preview the deferred cold-resume or model-switch compaction queued for the next user turn, if any. */
 	getPendingColdCompaction(): PendingColdCompaction | undefined {
 		const model = this.#model;
@@ -3656,20 +3698,12 @@ export class SessionMaintenance {
 		const compactionSettings = this.#compactionSettings;
 		if (!compactionSettings.idleEnabled) return undefined;
 		if (this.#isColdCompactionSuppressed()) return undefined;
-		const modelSwitched = this.#hasOutstandingModelSwitch(model);
-		const storedTokens = this.#estimateStoredContextTokens();
-		const currentTokens = Math.max(storedTokens, this.#host.getContextUsage({ contextWindow })?.tokens ?? 0);
-		const decision = evaluateIdleCompactionGate({
-			mode: "cold-resume",
+		const decision = this.#evaluateColdResume(
 			model,
-			settings: compactionSettings,
-			contextTokens: currentTokens,
-			spotlightAvailable: this.#isSpotlightAvailable(),
-			isUserTurn: true,
-			modelSwitched,
-			promptCacheStatus: this.#host.getPromptCacheStatus(),
-			lastAssistantTimestamp: this.#host.findLastAssistantMessage()?.timestamp,
-		});
+			contextWindow,
+			compactionSettings,
+			this.#hasOutstandingModelSwitch(model),
+		);
 		if (!decision.shouldRun || decision.mode !== "cold-resume") {
 			return undefined;
 		}
@@ -3714,19 +3748,14 @@ export class SessionMaintenance {
 		// the immediate idle timer, running here on cold resumption or a model
 		// switch with the user's actual followup query before the request goes out.
 		if (compactionSettings.idleEnabled && options?.isUserTurn && !suppressed) {
-			const storedTokens = this.#estimateStoredContextTokens();
-			const currentTokens = Math.max(storedTokens, this.#host.getContextUsage({ contextWindow })?.tokens ?? 0);
-			const idleDecision = evaluateIdleCompactionGate({
-				mode: "cold-resume",
-				model,
-				settings: compactionSettings,
-				contextTokens: currentTokens,
-				spotlightAvailable: this.#isSpotlightAvailable(),
-				isUserTurn: true,
-				modelSwitched,
-				promptCacheStatus: this.#host.getPromptCacheStatus(),
-				lastAssistantTimestamp: this.#host.findLastAssistantMessage()?.timestamp,
-			});
+			let idleDecision = this.#evaluateColdResume(model, contextWindow, compactionSettings, modelSwitched);
+			// Access still unknown: the evaluation (or the preview) started a probe; a short wait lets the run use its
+			// verdict.
+			const probe = this.#spotlightProbe;
+			if (probe) {
+				await Promise.race([probe, Bun.sleep(SPOTLIGHT_PROBE_WAIT_MS)]);
+				idleDecision = this.#evaluateColdResume(model, contextWindow, compactionSettings, modelSwitched);
+			}
 			if (idleDecision.shouldRun && idleDecision.mode === "cold-resume") {
 				logger.debug("Cold-resumption idle compaction triggered before prompt", {
 					currentTokens: idleDecision.contextTokens,
@@ -6049,6 +6078,7 @@ export class SessionMaintenance {
 				details: result.details,
 				preserveData: result.preserveData,
 				method: "snapcompact",
+				idle: staleEntry.idle,
 				tokensAfter,
 			},
 		);
@@ -6673,7 +6703,7 @@ export class SessionMaintenance {
 			followupQuery?: string;
 			/** Whether an idle pass came from the immediate timer or deferred cold resumption. */
 			idleTrigger?: IdleCompactionTrigger;
-			/** Earlier method in this pass that fell back to the current method (for the idle marker). */
+			/** First method tried in this pass, for the idle divider's fallback label. */
 			fallbackFromMethod?: CompactionMethod;
 		} = {},
 	): Promise<CompactionCheckResult> {
@@ -6686,6 +6716,9 @@ export class SessionMaintenance {
 		}
 		// Every threshold caller and strategy goes through here, so the fixed-context gate lives here once.
 		if (reason === "threshold" && !explicitNewContextRequest) {
+			// A competing threshold pass would invalidate the background handoff's snapshot.
+			if (this.isBackgroundCompacting) return COMPACTION_CHECK_NONE;
+
 			const deadEnd = this.#thresholdFixedContextDeadEnd();
 			if (deadEnd) return deadEnd;
 		}
@@ -6782,12 +6815,21 @@ export class SessionMaintenance {
 
 		const effectiveSettings = resolveMethodSettings(compactionSettings, method);
 		const fallbackFromShake = options.fallbackFromShake === true;
+		const inlineShake = !armedSpec && (method === "shake" || method === "spotlight") ? method : undefined;
+		const tryNextMethod = () =>
+			this.runAutoCompaction(reason, willRetry, {
+				...options,
+				methodIndex: methodIndex + 1,
+				fallbackFromShake: fallbackFromShake || inlineShake !== undefined,
+				fallbackFromMethod: options.fallbackFromMethod ?? armedSpec?.method ?? method,
+			});
+
 		// Shake and Spotlight trim inline (no remote summary LLM). If they cannot
 		// recover enough context, resume from the next configured method instead of
 		// hardcoding a context-full summary.
-		if ((method === "shake" || method === "spotlight") && !armedSpec) {
+		if (inlineShake) {
 			const outcome = await this.#runAutoShake(
-				method,
+				inlineShake,
 				reason,
 				willRetry,
 				generation,
@@ -6801,12 +6843,7 @@ export class SessionMaintenance {
 				options.fallbackFromMethod,
 			);
 			if (outcome !== "fallback") return outcome;
-			return await this.runAutoCompaction(reason, willRetry, {
-				...options,
-				methodIndex: methodIndex + 1,
-				fallbackFromShake: true,
-				fallbackFromMethod: options.fallbackFromMethod ?? method,
-			});
+			return await tryNextMethod();
 		}
 
 		// Smolscan uses the @smol model to extract and mark key turns verbatim.
@@ -6825,11 +6862,7 @@ export class SessionMaintenance {
 				options.fallbackFromMethod,
 			);
 			if (outcome !== "fallback") return outcome;
-			return await this.runAutoCompaction(reason, willRetry, {
-				...options,
-				methodIndex: methodIndex + 1,
-				fallbackFromMethod: options.fallbackFromMethod ?? method,
-			});
+			return await tryNextMethod();
 		}
 
 		const emitAuto = this.#autoCompactionEmitter(armedSpec?.method ?? method, options.idleTrigger);
@@ -7171,10 +7204,7 @@ export class SessionMaintenance {
 						},
 						options.detachPostCommit === true,
 					);
-					return await this.runAutoCompaction(reason, willRetry, {
-						...options,
-						methodIndex: methodIndex + 1,
-					});
+					return await tryNextMethod();
 				}
 			}
 
@@ -7360,10 +7390,7 @@ export class SessionMaintenance {
 						},
 						options.detachPostCommit === true,
 					);
-					return await this.runAutoCompaction(reason, willRetry, {
-						...options,
-						methodIndex: methodIndex + 1,
-					});
+					return await tryNextMethod();
 				}
 			}
 
@@ -7688,10 +7715,7 @@ export class SessionMaintenance {
 					options.detachPostCommit === true,
 				);
 				if (laterUsable) {
-					return await this.runAutoCompaction(reason, willRetry, {
-						...options,
-						methodIndex: methodIndex + 1,
-					});
+					return await tryNextMethod();
 				}
 				return reason === "threshold" ? COMPACTION_CHECK_BLOCK_AUTOMATIC_CONTINUATION : COMPACTION_CHECK_NONE;
 			}
@@ -7766,10 +7790,7 @@ export class SessionMaintenance {
 					},
 					options.detachPostCommit === true,
 				);
-				return await this.runAutoCompaction(reason, willRetry, {
-					...options,
-					methodIndex: methodIndex + 1,
-				});
+				return await tryNextMethod();
 			}
 			await emitAuto(
 				{
@@ -7851,25 +7872,14 @@ export class SessionMaintenance {
 			preserveData: args.preserveData,
 			codexCompaction: args.codexCompaction,
 			method: args.method,
+			idle:
+				reason === "idle"
+					? { trigger: args.idleTrigger ?? "idle-timer", fallbackFrom: args.fallbackFromMethod }
+					: undefined,
 			providerReplayThroughEntryId: args.providerReplayThroughEntryId,
 			advisorResetReason: "auto-compaction",
 			detachExtensionEmit: detachPostCommit,
 		});
-
-		if (reason === "idle" && savedCompactionEntry) {
-			const tokensBefore = Math.max(0, Math.round(args.tokensBefore));
-			const tokensAfter =
-				savedCompactionEntry.tokensAfter !== undefined
-					? Math.max(0, Math.round(savedCompactionEntry.tokensAfter))
-					: undefined;
-			await this.#appendIdleCompactionMarker({
-				method: args.method ?? "soft",
-				trigger: args.idleTrigger ?? "idle-timer",
-				tokensBefore,
-				...(tokensAfter !== undefined ? { tokensAfter, tokensFreed: Math.max(0, tokensBefore - tokensAfter) } : {}),
-				...(args.fallbackFromMethod ? { fallbackFrom: args.fallbackFromMethod } : {}),
-			});
-		}
 
 		const result: CompactionResult = {
 			summary: args.summary,
@@ -8050,7 +8060,6 @@ export class SessionMaintenance {
 		if (!apiKey) {
 			throw new Error(`smolscan: no API key available for ${smolModel.provider}/${smolModel.id}`);
 		}
-		const latestCompaction = getLatestCompactionEntry(branchEntries);
 		const journal = journalCompletion(this.#host.sessionManager, {
 			purpose: "compaction:smolscan",
 			usageOnly: true,
@@ -8063,7 +8072,7 @@ export class SessionMaintenance {
 			smolModel,
 			apiKey,
 			reasoning: toReasoningEffort(concreteThinkingLevel(resolved.thinkingLevel)),
-			keepBoundaryId: latestCompaction?.firstKeptEntryId,
+			keepBoundaryId: this.#readBoundaryId(branchEntries),
 			query,
 			targetTokens,
 			saveArtifact: text => this.#host.sessionManager.saveArtifact(text),

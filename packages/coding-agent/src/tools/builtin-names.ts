@@ -78,7 +78,15 @@ export const BUILTIN_TOOL_HELP: Record<BuiltinToolName, BuiltinToolHelp> = {
 	security_scan: { summary: "Run security scans", defaultState: "off" },
 };
 
-export const HIDDEN_TOOL_NAMES = ["yield", "goal", "think", "loop", "spawn_session", "session_inbox"] as const;
+export const HIDDEN_TOOL_NAMES = [
+	"yield",
+	"goal",
+	"think",
+	"loop",
+	"spawn_session",
+	"session_inbox",
+	"video_read",
+] as const;
 
 export type HiddenToolName = (typeof HIDDEN_TOOL_NAMES)[number];
 

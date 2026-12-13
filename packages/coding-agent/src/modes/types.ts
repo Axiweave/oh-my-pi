@@ -1,6 +1,6 @@
 import type { AgentMessage, AgentTool } from "@oh-my-pi/pi-agent-core";
 import type { CompactionOutcome } from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, ImageContent, Message, Model, Usage, UsageReport } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, AudioContent, ImageContent, Message, Model, Usage, UsageReport } from "@oh-my-pi/pi-ai";
 import type { Accessor, JSXNode, KeyEvent, Signal, UiNode } from "@oh-my-pi/pi-tui";
 
 import type { RichTextPart, TspText, TspTone } from "@oh-my-pi/pi-wire";
@@ -95,8 +95,9 @@ import type { TokenRateReading } from "../utils/token-rate";
 import type { TranscriptReplica } from "./interactive/transcript-replica";
 import type { EventController } from "./controllers/event-controller";
 import type { OAuthManualInputManager } from "./oauth-manual-input";
+import type { TanDispatch } from "./tangents";
 import type { ConversationPosition } from "./utils/conversation-position";
-import type { StatusNoticeAction } from "./view-model/chrome/status-notice";
+import type { ShowStatusOptions } from "./view-model/chrome/status-notice";
 import type { TrackSegment } from "./view-model/chrome/segment-track";
 import type { TurnUsageSummary } from "./view-model/overlays/usage-row";
 import type { LoopConditionConfig, LoopLimitRuntime } from "./view-model/status-line/loop";
@@ -131,6 +132,7 @@ export type SubmittedUserInput = {
 	submittedAt?: number;
 	images?: ImageContent[];
 	imageLinks?: (string | undefined)[];
+	audios?: AudioContent[];
 	customType?: string;
 	/** The `.`/`c` continue shortcut: dispatch through `session.resume()` instead of
 	 *  prompting with `text`, so no visible user turn is added. */
@@ -458,29 +460,6 @@ export interface RenderInitialMessagesOptions {
 	onCommit?: (context: SessionContext) => void;
 }
 
-/** How {@link InteractiveModeContext.showStatus} shows a notice. */
-export interface ShowStatusOptions {
-	/** Dims the ANSI line (default true). */
-	dim?: boolean;
-	/** Toasts it on a native terminal (default true); false keeps it to the ANSI transcript. */
-	toast?: boolean;
-	/** A button on the native toast (Undo); the ANSI line has none. */
-	action?: StatusNoticeAction;
-	/**
-	 * Names a status that updates in place (the MCP startup line): a later status with the same key rewrites
-	 * that line while it is still mutable and only notices sit below it. Otherwise it appends a fresh line,
-	 * preserving both unrelated notices and status updates after the original line enters scrollback.
-	 * Keyed statuses never collapse with unkeyed ones.
-	 */
-	key?: string;
-	/**
-	 * Whether the status collapses into the status line directly above it and lets the next one collapse into it
-	 * (default true). False gives it a line of its own: an extension's notice, which must not overwrite or be
-	 * overwritten by another source's status.
-	 */
-	collapse?: boolean;
-}
-
 export interface AgentHubOpenOptions {
 	requireContent?: boolean;
 	armCloseTap?: boolean;
@@ -712,6 +691,7 @@ export interface InteractiveModeContext {
 	planModePaused: boolean;
 	vibeModeEnabled: boolean;
 	masterModeEnabled: boolean;
+	preciseModeEnabled: boolean;
 	goalModeEnabled: boolean;
 	goalModePaused: boolean;
 	loopModeEnabled: boolean;
@@ -959,6 +939,7 @@ export interface InteractiveModeContext {
 			richText?: readonly RichTextPart[];
 			images?: ImageContent[];
 			imageLinks?: (string | undefined)[];
+			audios?: AudioContent[];
 			customType?: string;
 			display?: boolean;
 			streamingBehavior?: "steer" | "followUp";
@@ -1088,7 +1069,7 @@ export interface InteractiveModeContext {
 	handleDumpCommand(): Promise<void>;
 	handleDumpAllCommand(): Promise<void>;
 	handleDumpAnonCommand(): Promise<void>;
-	handleAdvisorDumpCommand(isRaw?: boolean): void;
+	handleAdvisorDumpCommand(isRaw?: boolean): Promise<void>;
 	handleDebugTranscriptCommand(): Promise<void>;
 	handleClearCommand(): Promise<void>;
 	/** User-initiated `/new`: {@link handleClearCommand} plus the `plan.defaultOnStartup` default. */
@@ -1213,6 +1194,8 @@ export interface InteractiveModeContext {
 	submitTangentMessage(text: string, images?: ImageContent[], richText?: readonly RichTextPart[]): Promise<void>;
 	/** Esc while the composer talks to a tangent: back to Main; false when it talks to none. */
 	handleTangentEscape(): boolean;
+	/** Draws a `/tan` dispatch's card (Tern) before its agent is named; see {@link TanDispatch}. */
+	dispatchTangent(work: string, start: number): TanDispatch;
 	handleBtwBranchKey(): Promise<boolean>;
 	canBranchBtw(): boolean;
 	handlesBtwBranchKey(): boolean;
@@ -1268,6 +1251,10 @@ export interface InteractiveModeContext {
 		requestedWorkflow?: PlanWorkflow,
 	): Promise<boolean>;
 	handleVibeModeCommand(
+		initialPrompt?: string,
+		input?: Pick<SubmittedUserInput, "richText" | "images" | "imageLinks">,
+	): Promise<boolean>;
+	handlePreciseModeCommand(
 		initialPrompt?: string,
 		input?: Pick<SubmittedUserInput, "richText" | "images" | "imageLinks">,
 	): Promise<boolean>;

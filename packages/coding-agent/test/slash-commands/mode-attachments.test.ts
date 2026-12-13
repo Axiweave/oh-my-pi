@@ -16,6 +16,7 @@ function createHarness(inputResult: InputResult | Promise<InputResult>) {
 	const handlers = {
 		handlePlanModeCommand: handler(),
 		handleVibeModeCommand: handler(),
+		handlePreciseModeCommand: handler(),
 		handleGoalModeCommand: handler(),
 		handleGuidedGoalCommand: handler(),
 	};
@@ -30,6 +31,7 @@ function createHarness(inputResult: InputResult | Promise<InputResult>) {
 		speckitSubmitInFlight: 0,
 		planModeEnabled: false,
 		vibeModeEnabled: false,
+		preciseModeEnabled: false,
 		goalModeEnabled: false,
 		goalModePaused: false,
 		skillCommands: new Map(),
@@ -144,6 +146,7 @@ describe("mode command attachments", () => {
 	it.each([
 		["/plan", "handlePlanModeCommand"],
 		["/vibe", "handleVibeModeCommand"],
+		["/precise", "handlePreciseModeCommand"],
 		["/goal", "handleGoalModeCommand"],
 		["/guided-goal", "handleGuidedGoalCommand"],
 	] as const)("restores a failed %s beside a later draft, remapping its image markers", async (command, handler) => {

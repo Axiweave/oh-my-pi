@@ -50,6 +50,7 @@ import { fuzzyMatch } from "../utils/fuzzy";
 import { logger } from "@oh-my-pi/pi-utils";
 import {
 	AUTO_THINKING,
+	automaticThinkingLevel,
 	concreteThinkingLevel,
 	parseConfiguredThinkingLevel,
 	resolveThinkingLevelForModel,
@@ -1812,6 +1813,12 @@ export interface ResolvedModelRoleValue {
 	warning: string | undefined;
 }
 
+/** Keep unresolved selectors for models awaiting discovery, but never invent support for an opt-in mode. */
+function resolveExplicitThinkingLevel(model: Model<Api>, level: ThinkingLevel | undefined): ThinkingLevel | undefined {
+	const resolved = resolveThinkingLevelForModel(model, level);
+	return level === ThinkingLevel.Persistent ? resolved : (resolved ?? level);
+}
+
 function toResolvedRoleValue(
 	model: Model<Api>,
 	parsed: ParsedModelResult,
@@ -1823,7 +1830,7 @@ function toResolvedRoleValue(
 		thinkingLevel: parsed.explicitThinkingLevel
 			? parsed.thinkingLevel === AUTO_THINKING
 				? AUTO_THINKING
-				: (resolveThinkingLevelForModel(model, parsed.thinkingLevel) ?? parsed.thinkingLevel)
+				: resolveExplicitThinkingLevel(model, parsed.thinkingLevel)
 			: parsed.thinkingLevel,
 		explicitThinkingLevel: parsed.explicitThinkingLevel,
 		warning: parsed.warning,
@@ -2079,8 +2086,7 @@ export function resolveModelOverride(
 			if (!model) return undefined;
 			return {
 				model,
-				thinkingLevel:
-					level === AUTO_THINKING ? AUTO_THINKING : (resolveThinkingLevelForModel(model, level) ?? level),
+				thinkingLevel: level === AUTO_THINKING ? AUTO_THINKING : resolveExplicitThinkingLevel(model, level),
 				explicitThinkingLevel: true,
 			};
 		};
@@ -2152,7 +2158,7 @@ export function resolveRoutedModelSelector(
 	const parsed = parseSessionModelSelector(modelRegistry, selector);
 	if (!parsed) return undefined;
 	const literal = modelRegistry.find(parsed.provider, parsed.id);
-	if (literal) return { model: literal, thinkingLevel: parsed.thinkingLevel };
+	if (literal) return { model: literal, thinkingLevel: automaticThinkingLevel(literal, parsed.thinkingLevel) };
 
 	const routing = splitUpstreamRouting(parsed.id);
 	if (!routing) return undefined;
@@ -2167,7 +2173,10 @@ export function resolveRoutedModelSelector(
 		thinkingLevel = unpinned.thinkingLevel;
 	}
 	if (!base || !supportsUpstreamRouting(base)) return undefined;
-	return { model: applyUpstreamRouting(base, routing.upstream), thinkingLevel };
+	return {
+		model: applyUpstreamRouting(base, routing.upstream),
+		thinkingLevel: automaticThinkingLevel(base, thinkingLevel),
+	};
 }
 
 /**
@@ -2371,9 +2380,7 @@ export async function resolveModelScope(
 		if (scopedModels.some(sm => routedModelsAreEqual(sm.model, model))) return;
 		scopedModels.push({
 			model,
-			thinkingLevel: explicit
-				? (resolveThinkingLevelForModel(model, thinkingLevel) ?? thinkingLevel)
-				: thinkingLevel,
+			thinkingLevel: explicit ? resolveExplicitThinkingLevel(model, thinkingLevel) : thinkingLevel,
 			explicitThinkingLevel: explicit,
 		});
 	};
@@ -2912,7 +2919,7 @@ export function tryResolveExplicitProviderCliModel(
 						model: suffixed,
 						selector: formatModelString(suffixed),
 						warning: undefined,
-						thinkingLevel: exactThinkingLevel,
+						thinkingLevel: automaticThinkingLevel(suffixed, exactThinkingLevel),
 						error: undefined,
 					};
 				}
@@ -2985,7 +2992,7 @@ function resolveCliModelInScope(
 					model: exactSuffixed,
 					selector: formatModelString(exactSuffixed),
 					warning: undefined,
-					thinkingLevel: exactThinkingLevel,
+					thinkingLevel: automaticThinkingLevel(exactSuffixed, exactThinkingLevel),
 					error: undefined,
 				};
 			}
@@ -3118,7 +3125,7 @@ function resolveCliModelInScope(
 	return {
 		model,
 		selector,
-		thinkingLevel,
+		thinkingLevel: automaticThinkingLevel(model, thinkingLevel),
 		warning,
 		error: undefined,
 	};

@@ -1,4 +1,5 @@
 import { clearSubmittedText, runWithDetachedDraft } from "./helpers/draft";
+import { feedback } from "../modes/view-model/chrome/status-notice";
 import { stripDraftPrefix } from "../modes/view-model/prompt/queue-input";
 import * as path from "node:path";
 import { cyberRefusalMessage, cyberStateLine } from "../config/cyber-mode";
@@ -13,7 +14,12 @@ import {
 	resolveCliModel,
 	splitCliModelSpeed,
 } from "../config/model-resolver";
-import { type ModelSpeed, modelSpeedError } from "../config/service-tier";
+import {
+	MODEL_SPEED_TIERS,
+	type ModelSpeed,
+	modelSpeedError,
+	realizesServiceTierSetting,
+} from "../config/service-tier";
 import type { Settings } from "../config/settings";
 import {
 	applyModelPreset,
@@ -24,7 +30,7 @@ import {
 	isCleanModelPresetSwitch,
 	isValidModelPresetName,
 	type ModelPresetSession,
-	modelPresetSavedMessage,
+	modelPresetSaveOutcome,
 	saveModelPreset,
 } from "../config/model-presets";
 import { describeLoopCondition } from "../modes/loop-condition";
@@ -33,6 +39,7 @@ import type { InteractiveModeContext } from "../modes/types";
 import ratchetKickoffPrompt from "../prompts/ratchet-kickoff.md" with { type: "text" };
 import type { AgentSession } from "../session/agent-session";
 import { authSettingsApplied } from "../session/auth-broker-config";
+import { isLocalAgentSession } from "../session/agent-session-handle";
 import { modelMentionSelector } from "../session/model-mention-syntax";
 import type { SamplingParameter } from "../session/session-entries";
 import { CLI_THINKING_LEVELS } from "../thinking/cli-levels";
@@ -165,6 +172,7 @@ const completeToggle = buildArgumentCompletions(subcommands({ on: "Enable this m
 
 /** Fast and Ultrafast toggle their own tier; the legacy `/fast ultra` always enables Ultrafast. */
 function speedToggle(name: "fast" | "ultrafast", description: string): SlashCommandSpec {
+	const label = name === "ultrafast" ? "Ultrafast" : "Fast";
 	return {
 		name,
 		inline: true,
@@ -173,24 +181,42 @@ function speedToggle(name: "fast" | "ultrafast", description: string): SlashComm
 		description,
 		allowArgs: true,
 		getTuiAutocompleteDescription: runtime => {
-			const ultra = name === "ultrafast";
-			return `${ultra ? "Ultrafast" : "Fast"}: ${speedTierEnabled(runtime.ctx.session, ultra) ? "on" : "off"}`;
+			const session = runtime.ctx.viewSession;
+			if (session.model && !realizesServiceTierSetting(MODEL_SPEED_TIERS[name], session.model)) {
+				return `${label}: unavailable for ${session.model.id}`;
+			}
+			if (!isLocalAgentSession(session)) return description;
+			return `${label}: ${speedTierEnabled(session, name === "ultrafast") ? "on" : "off"}`;
 		},
-		...replyHandlers(`Usage: /${name} [on|off]\nCheck status with /session info.`, (args, session) => {
-			const arg = args.toLowerCase();
-			const legacyUltra = name === "fast" && arg === "ultra";
-			const ultra = name === "ultrafast" || legacyUltra;
-			const label = ultra ? "Ultrafast" : "Fast";
-			const ultrafastEnabled = session.isUltrafastModeEnabled();
-			const enabled = speedTierEnabled(session, ultra);
-			const enable = toggleTarget(legacyUltra ? "on" : arg, enabled);
-			if (enable === undefined) return undefined;
-			const applied = ultra
-				? (!enable && !ultrafastEnabled) || session.setUltrafastMode(enable)
-				: session.setFastMode(enable);
-			if (!applied) return `${label} mode is unavailable for the current model.`;
-			return `${label} mode ${enable ? "enabled" : "disabled"}.`;
-		}),
+		...replyHandlers(
+			`Usage: /${name} [on|off]\nCheck status with /session info.`,
+			(args, session) => {
+				const arg = args.toLowerCase();
+				const legacyUltra = name === "fast" && arg === "ultra";
+				const ultra = name === "ultrafast" || legacyUltra;
+				const tier = legacyUltra ? "Ultrafast" : label;
+				const ultrafastEnabled = session.isUltrafastModeEnabled();
+				const enabled = speedTierEnabled(session, ultra);
+				const enable = toggleTarget(legacyUltra ? "on" : arg, enabled);
+				if (enable === undefined) return undefined;
+				const applied = ultra
+					? (!enable && !ultrafastEnabled) || session.setUltrafastMode(enable)
+					: session.setFastMode(enable);
+				const model = session.model;
+				if (!applied) {
+					let error = `${tier} is unavailable for ${model?.id ?? "the current model"}.`;
+					if (ultra && model && realizesServiceTierSetting("priority", model)) {
+						error += session.isFastModeActive() ? " Fast is already on." : " Use /fast on.";
+					}
+					return { error };
+				}
+				if (ultra && enable && model && session.effectiveServiceTier(model) === "priority") {
+					return { result: `Ultrafast is unavailable on ${model.id}; fell back to Fast.` };
+				}
+				return `${tier} mode ${enable ? "enabled" : "disabled"}.`;
+			},
+			feedback.state,
+		),
 	};
 }
 
@@ -502,6 +528,7 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 			if (!cfgPlanEnabled.get(runtime.ctx.settings)) return "Debate: disabled in settings";
 			if (runtime.ctx.speckitAutoEnabled) return "Debate: blocked by speckit-auto mode";
 			if (runtime.ctx.masterModeEnabled) return "Debate: blocked by master mode";
+			if (runtime.ctx.preciseModeEnabled) return "Debate: blocked by precise mode";
 			if (runtime.ctx.planModeEnabled) {
 				const workflow = runtime.ctx.session.getPlanModeState()?.workflow;
 				const planFile = runtime.ctx.planModePlanFilePath;
@@ -528,7 +555,9 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 				const planFile = runtime.ctx.planModePlanFilePath;
 				return `Plan: on${planFile ? ` (${path.basename(planFile)})` : ""}`;
 			}
-			if (runtime.ctx.goalModeEnabled) return "Plan: blocked by goal mode";
+			if (runtime.ctx.vibeModeEnabled) return "Plan: blocked by vibe mode";
+			if (runtime.ctx.preciseModeEnabled) return "Plan: blocked by precise mode";
+			if (runtime.ctx.goalModeEnabled || runtime.ctx.goalModePaused) return "Plan: blocked by goal mode";
 			return "Plan: off";
 		},
 		handleTui: draftModeHandler((ctx, prompt, input) => ctx.handlePlanModeCommand(prompt, input, "parallel")),
@@ -552,7 +581,8 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 			if (runtime.ctx.masterModeEnabled) return "Vibe: blocked by master mode";
 			if (runtime.ctx.speckitAutoEnabled) return "Vibe: blocked by speckit-auto mode";
 			if (runtime.ctx.planModeEnabled) return "Vibe: blocked by plan mode";
-			if (runtime.ctx.goalModeEnabled) return "Vibe: blocked by goal mode";
+			if (runtime.ctx.preciseModeEnabled) return "Vibe: blocked by precise mode";
+			if (runtime.ctx.goalModeEnabled || runtime.ctx.goalModePaused) return "Vibe: blocked by goal mode";
 			return "Vibe: off";
 		},
 		handleTui: draftModeHandler((ctx, prompt, input) => ctx.handleVibeModeCommand(prompt, input)),
@@ -565,12 +595,31 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 			if (runtime.ctx.masterModeEnabled) return "Master: on";
 			if (runtime.ctx.planModeEnabled || runtime.ctx.planModePaused) return "Master: blocked by plan mode";
 			if (runtime.ctx.vibeModeEnabled) return "Master: blocked by vibe mode";
+			if (runtime.ctx.preciseModeEnabled) return "Master: blocked by precise mode";
 			return "Master: off";
 		},
 		handleTui: async (_command, runtime) => {
 			await runtime.ctx.handleMasterModeCommand();
 			clearSubmittedText(runtime);
 		},
+	},
+	{
+		name: "precise",
+		icon: "precise",
+		description: "Toggle precise mode (auto-continues when Jev detects cut corners)",
+		inlineHint: "[prompt]",
+		allowArgs: true,
+		getTuiAutocompleteDescription: runtime => {
+			if (runtime.ctx.preciseModeEnabled) return "Precise: on";
+			if (runtime.ctx.masterModeEnabled) return "Precise: blocked by master mode";
+			if (runtime.ctx.speckitAutoEnabled) return "Precise: blocked by speckit-auto mode";
+			if (runtime.ctx.planModeEnabled || runtime.ctx.planModePaused) return "Precise: blocked by plan mode";
+			if (runtime.ctx.session.hasPendingImplReview) return "Precise: blocked by implementation review";
+			if (runtime.ctx.vibeModeEnabled) return "Precise: blocked by vibe mode";
+			if (runtime.ctx.goalModeEnabled || runtime.ctx.goalModePaused) return "Precise: blocked by goal mode";
+			return "Precise: off";
+		},
+		handleTui: draftModeHandler((ctx, prompt, input) => ctx.handlePreciseModeCommand(prompt, input)),
 	},
 	{
 		name: "goal",
@@ -591,6 +640,8 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 			if (!cfgGoalEnabled.get(runtime.ctx.settings)) return "Goal: disabled in settings";
 			if (runtime.ctx.speckitAutoEnabled) return "Goal: blocked by speckit-auto mode";
 			if (runtime.ctx.planModeEnabled) return "Goal: blocked by plan mode";
+			if (runtime.ctx.vibeModeEnabled) return "Goal: blocked by vibe mode";
+			if (runtime.ctx.preciseModeEnabled) return "Goal: blocked by precise mode";
 			const state = runtime.ctx.session.getGoalModeState();
 			return state ? `Goal: ${state.goal.status} (${shortDetail(state.goal.objective)})` : "Goal: off";
 		},
@@ -1208,8 +1259,8 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 				ctx.statusLine.refresh();
 				ctx.updateEditorBorderColor();
 			}
-			if (outcome.failed || outcome.usage) ctx.showWarning(outcome.message);
-			else ctx.showStatus(outcome.message);
+			if (outcome.failed || outcome.usage || outcome.shadowed) ctx.showWarning(outcome.message);
+			else ctx.showStatus(outcome.message, outcome.changedConfig ? feedback.state : undefined);
 		},
 	},
 	{
@@ -1304,7 +1355,7 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 			}
 			// thinking_level_changed refreshes the status line and editor border.
 			session.setThinkingLevel(resolved.level);
-			ctx.showStatus(`Thinking set to ${resolved.level}.`);
+			ctx.showStatus(`Thinking set to ${resolved.level}.`, feedback.state);
 		},
 	},
 ];
@@ -1317,6 +1368,7 @@ const NO_PRESETS_MESSAGE = "No model presets saved. Use /modelpreset save <name>
 
 interface PresetsCommandOutcome {
 	message: string;
+	shadowed?: boolean;
 	usage?: boolean;
 	failed?: boolean;
 	switched?: boolean;
@@ -1344,7 +1396,7 @@ async function runPresetsCommand(
 			return { message: `Invalid preset name "${name}": use a letter, then letters, digits, - or _`, usage: true };
 		}
 		saveModelPreset(settings, name);
-		return { message: modelPresetSavedMessage(settings, name), changedConfig: true };
+		return { ...modelPresetSaveOutcome(settings, name), changedConfig: true };
 	}
 	if (sub === "switch") {
 		const result = await applyModelPreset(settings, session, name);

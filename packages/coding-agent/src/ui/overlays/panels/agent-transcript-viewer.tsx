@@ -14,6 +14,7 @@ import { formatDuration, formatNumber } from "@oh-my-pi/pi-utils";
 import type { TspSpan, TspTone } from "@oh-my-pi/pi-wire";
 import { cfgDisplayCollapseCommandCards } from "../../../modes/settings";
 import { sanitizeErrorLine } from "../../../modes/view-model/chrome/error-block";
+import { usageItems } from "../../../modes/settings";
 import { formatContextUsage } from "../../status/format";
 import "../../styles/panels/agent-transcript-viewer";
 import { AssistantMessageBlock } from "../../transcript/messages/assistant-message";
@@ -76,6 +77,7 @@ function Block(props: { readonly model: AgentTranscriptViewerModel; readonly blo
 						finalized: true,
 						expandThinking: model.expanded,
 						turnUsage: block.usage,
+						usageItems: model.deps.settings ? usageItems(model.deps.settings) : undefined,
 						actions: actions !== undefined,
 						onAction: (act, copyText) => actions?.reply(act, block.message, copyText),
 					}}
